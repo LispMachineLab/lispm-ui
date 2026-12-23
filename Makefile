@@ -2,20 +2,21 @@
 EMACS ?= emacs
 
 FILES = $(wildcard *.el)
+EXAMPLES = $(wildcard examples/*.el)
 
 .PHONY: all test compile i18n golden gallery
 
 all: test compile
 
 test:
-	$(EMACS) -Q --batch -L . -l test/lispm-kit-test.el -l test/lispm-kit-i18n-test.el -l test/lispm-prebuilt-test.el -l test/lispm-ui-test.el -l test/lispm-ui-stage-test.el -l test/lispm-ui-scene-test.el -l test/lispm-ui-phase1-test.el -l test/lispm-ui-phase2-test.el -l test/lispm-ui-phase3-test.el -l test/lispm-ui-annotate-test.el -l test/lispm-llm-provider-test.el -f ert-run-tests-batch-and-exit
+	$(EMACS) -Q --batch -L . -l test/lispm-kit-test.el -l test/lispm-kit-i18n-test.el -l test/lispm-prebuilt-test.el -l test/lispm-ui-test.el -l test/lispm-ui-stage-test.el -l test/lispm-ui-scene-test.el -l test/lispm-ui-phase1-test.el -l test/lispm-ui-phase2-test.el -l test/lispm-ui-phase3-test.el -l test/lispm-ui-annotate-test.el -l test/lispm-llm-provider-test.el -l test/lispm-ui-examples-test.el -f ert-run-tests-batch-and-exit
 
 # A check: the .elc files are removed again, as they would shadow the
 # sources of a checkout Emacs loads from.
 compile:
 	$(EMACS) -Q --batch -L . --eval '(setq byte-compile-error-on-warn t)' \
-	  -f batch-byte-compile $(FILES); \
-	status=$$?; rm -f *.elc; exit $$status
+	  -f batch-byte-compile $(FILES) $(EXAMPLES); \
+	status=$$?; rm -f *.elc examples/*.elc; exit $$status
 
 # The messages each catalog of i18n/ lacks, and those it holds that the
 # code no longer gives.

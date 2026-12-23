@@ -80,6 +80,10 @@
 (defvar-local lispm-kit-app--current nil
   "Active `lispm-kit-app-instance' associated with this buffer.")
 
+(defun lispm-kit-app-current ()
+  "Return the active `lispm-kit-app-instance' in the current buffer, or nil."
+  lispm-kit-app--current)
+
 ;;;; Registration & Macro
 
 ;;;###autoload

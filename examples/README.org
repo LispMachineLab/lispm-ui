@@ -1,0 +1,26 @@
+#+title: LispM UI Standalone Examples
+
+Every example in this directory depends *only* on =lispm-ui= (GNU Emacs 30.1+, zero external LispM repositories required).
+
+Run any example directly from the =lispm-ui= repository root with =emacs -Q=:
+
+* 1. Reactive Counter (=hello-counter.el=)
+Minimal =lispm-kit-define-app= with a reactive store, keybound commands (=+=, =-=, =0=), badges, and toast notifications:
+
+#+begin_src sh
+emacs -Q -L . -l examples/hello-counter.el -f lispm-ui-example-counter
+#+end_src
+
+* 2. Declarative Settings Form (=settings-form.el=)
+Form 2.0 dialog using =lispm-ui-form= with =text=, =choice=, conditional =:when= fields, =switch=, =number=, =slider=, =tags=, collapsible sections, =color=, and cross-field =:validate-form=:
+
+#+begin_src sh
+emacs -Q -L . -l examples/settings-form.el -f lispm-ui-example-settings-form
+#+end_src
+
+* 3. Master-Detail Notes App (=notes-app.el=)
+Multi-route =lispm-kit-define-app= with =:layout 'master-detail=, live sidebar, navigation history (=RET= to inspect, =[= to go back), and note creation (=n=):
+
+#+begin_src sh
+emacs -Q -L . -l examples/notes-app.el -f lispm-ui-example-notes
+#+end_src

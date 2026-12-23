@@ -4,11 +4,10 @@
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
-;; Standalone master-detail multi-route application depending ONLY on `lispm-ui'.
-;; Demonstrates `lispm-kit-define-app' with `:layout 'master-detail',
-;; `:sidebar', `:routes', navigation history (`lispm-kit-app-navigate',
-;; `lispm-kit-app-back', `lispm-kit-app-forward'), reactive store dispatch,
-;; and toast notifications.
+;; Standalone master-detail multi-route application depending only on `lispm-ui'.
+;; Demonstrates `lispm-kit-define-app' with `:layout 'master-detail', graphical
+;; bevel sidebar buttons, cards, Markdown rendering, key-value inspector,
+;; navigation history (`lispm-kit-app-navigate' / `back'), and toasts.
 ;;
 ;; Run directly from the `lispm-ui' repository root:
 ;;
@@ -20,10 +19,12 @@
 (require 'lispm-ui)
 
 (defconst lispm-ui-example-notes--seed
-  '((:id "welcome" :title "Welcome to LispM UI"
-     :body "This app depends ONLY on lispm-ui (pure Emacs Lisp, Emacs 30.1+).")
-    (:id "shortcuts" :title "Keyboard Navigation"
-     :body "Press n to add a note, j/k to switch notes, [ and ] for history, q to quit."))
+  '((:id "welcome" :title "Welcome to LispM UI" :tag "Guide"
+     :body "Build native-looking **Emacs 30.1+** applications\nwith zero external LispM dependencies.\n\n- Click notes in the sidebar or press `j` / `k`\n- Click **+ New Note** or press `n` to add a note\n- Click **Inspect Metadata** or press `RET` for details")
+    (:id "architecture" :title "Clean Layering" :tag "Design"
+     :body "`lispm-ui` owns palettes, SVG controls, FRP signals,\nForm 2.0, and App Kit 2.0.\n\nApps stay completely decoupled from host shells.")
+    (:id "shortcuts" :title "Keyboard Navigation" :tag "Tips"
+     :body "Every button and sidebar item supports both mouse\nclicks and keyboard navigation via `TAB`, `S-TAB`,\n`RET`, and single-key app commands."))
   "Initial seed notes for the standalone Notes example.")
 
 (defun lispm-ui-example-notes--find (state id)
@@ -32,40 +33,84 @@
                :key (lambda (n) (plist-get n :id)) :test #'equal)
       (car (plist-get state :notes))))
 
-(defun lispm-ui-example-notes--render-sidebar (_app state)
-  "Render the note list sidebar for STATE."
+(defun lispm-ui-example-notes--render-sidebar (app state)
+  "Render the clickable note list sidebar for APP and STATE."
   (let ((selected (plist-get state :selected)))
-    (concat
-     "Notes\n"
-     "-----\n"
-     (mapconcat
-      (lambda (note)
-        (let ((id (plist-get note :id))
-              (title (plist-get note :title)))
-          (format "%s %s" (if (equal id selected) ">" " ") title)))
-      (plist-get state :notes)
-      "\n")
-     "\n")))
+    (insert "\n ")
+    (lispm-ui-insert-button "+ New Note"
+                            (lambda () (lispm-ui-example-notes-add))
+                            :variant 'primary)
+    (insert "\n\n" (lispm-ui-divider :width 176) "\n\n")
+    (dolist (note (plist-get state :notes))
+      (let* ((id (plist-get note :id))
+             (title (plist-get note :title))
+             (active (equal id selected)))
+        (insert " ")
+        (lispm-ui-insert-bevel-button
+         title
+         (lambda ()
+           (lispm-kit-app-dispatch app (lambda (s) (plist-put s :selected id)))
+           (unless (eq (plist-get (lispm-kit-app-current-route app) :route) 'index)
+             (lispm-kit-app-navigate app 'index)))
+         :active active)
+        (insert "\n\n")))
+    nil))
 
-(defun lispm-ui-example-notes--render-index (_app state _params)
-  "Render the index route for STATE."
+(defun lispm-ui-example-notes--render-index (app state _params)
+  "Render the main note reader card for APP and STATE."
   (let ((note (lispm-ui-example-notes--find state (plist-get state :selected))))
+    (insert "\n")
     (if note
-        (format "%s\n%s\n\n%s\n\nKeys: n new note  j/k next/prev  RET inspect  q quit\n"
-                (plist-get note :title)
-                (make-string (length (plist-get note :title)) ?=)
-                (plist-get note :body))
-      "No notes yet. Press n to create one.\n")))
+        (progn
+          (lispm-ui-insert-card
+           (lispm-ui-markdown (plist-get note :body) :width 56)
+           :title (plist-get note :title)
+           :subtitle (format "ID: %s" (plist-get note :id))
+           :header-right (lispm-ui-badge (or (plist-get note :tag) "Note") :tone 'info)
+           :width 460)
+          (insert "\n\n  ")
+          (lispm-ui-insert-button
+           "Inspect Metadata"
+           (lambda ()
+             (lispm-kit-app-navigate app 'detail (list :id (plist-get note :id))
+                                     (plist-get note :title)))
+           :variant 'secondary)
+          (insert "  ")
+          (lispm-ui-insert-button
+           "+ New Note"
+           (lambda () (lispm-ui-example-notes-add))
+           :variant 'primary)
+          (insert "\n"))
+      (insert (lispm-ui-empty-state "No notes yet"
+                                    :description "Create your first note to get started."
+                                    :action (lambda () (lispm-ui-example-notes-add))
+                                    :action-label "+ New Note")
+              "\n"))
+    nil))
 
-(defun lispm-ui-example-notes--render-detail (_app state params)
-  "Render the detail route for PARAMS from STATE."
+(defun lispm-ui-example-notes--render-detail (app state params)
+  "Render the detail inspector card for APP, STATE, and PARAMS."
   (let ((note (lispm-ui-example-notes--find state (plist-get params :id))))
+    (insert "\n")
     (if note
-        (format "Inspecting: %s (%s)\n\n%s\n\nPress [ to go back.\n"
-                (plist-get note :title)
-                (plist-get note :id)
-                (plist-get note :body))
-      "Note not found.\n")))
+        (progn
+          (lispm-ui-insert-card
+           (lispm-ui-kv-render
+            `((:label "Identifier" :value ,(plist-get note :id))
+              (:label "Title"      :value ,(plist-get note :title))
+              (:label "Tag"        :value ,(or (plist-get note :tag) "Note"))
+              (:label "Length"     :value ,(format "%d chars" (length (plist-get note :body)))))
+            :label-width 14 :width 56)
+           :title (format "Inspecting: %s" (plist-get note :title))
+           :header-right (lispm-ui-badge "Metadata" :tone 'accent)
+           :width 460)
+          (insert "\n\n  ")
+          (lispm-ui-insert-button "← Back to Note"
+                                  (lambda () (lispm-kit-app-back app))
+                                  :variant 'secondary)
+          (insert "\n"))
+      (insert (lispm-ui-empty-state "Note not found") "\n"))
+    nil))
 
 (defun lispm-ui-example-notes--move (delta)
   "Move the selected note by DELTA (+1 or -1)."
@@ -94,9 +139,9 @@
   (when-let* ((app (lispm-kit-app-current)))
     (let* ((count (1+ (length (plist-get (lispm-kit-app-state app) :notes))))
            (final-title (or title (format "Note %d" count)))
-           (final-body (or body (format "Created inside standalone lispm-ui (#%d)." count)))
+           (final-body (or body (format "Created inside standalone **lispm-ui** (#%d)." count)))
            (id (format "note-%d" count))
-           (entry (list :id id :title final-title :body final-body)))
+           (entry (list :id id :title final-title :tag "New" :body final-body)))
       (lispm-kit-app-dispatch
        app
        (lambda (s)

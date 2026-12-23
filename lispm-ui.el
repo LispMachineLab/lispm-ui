@@ -62,6 +62,14 @@
 ;;                      spacing, radius, and typography faces
 ;;   lispm-ui-look.el   the looks it draws in, the forms of one system's
 ;;                      interface or another's
+;;   lispm-ui-look-presets.el
+;;                      built-in OS look colour palettes and activation
+;;   lispm-ui-look-pc.el
+;;                      PC family looks: Windows 3.2 and OS/2 2.0
+;;   lispm-ui-look-genera.el
+;;                      Symbolics Genera 1-bit monochrome look
+;;   lispm-ui-look-glow.el
+;;                      glowing family looks: phosphor and neon
 ;;   lispm-ui-text.el   text laid out in pixels: widths, fitting, aligning
 ;;                      and breaking lines
 ;;   lispm-ui-draw.el   what it draws with: SVG primitives, text and
@@ -160,6 +168,10 @@
 (require 'lispm-ui-field)
 (require 'lispm-ui-alert)
 (require 'lispm-ui-menu)
+(require 'lispm-ui-look-presets)
+(require 'lispm-ui-look-pc)
+(require 'lispm-ui-look-genera)
+(require 'lispm-ui-look-glow)
 (require 'lispm-ui-file-dialog)
 (require 'lispm-ui-form-widgets)
 (require 'lispm-ui-form-dress)

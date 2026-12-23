@@ -316,6 +316,25 @@ current one, when the theme's colours cannot be read."
       (run-hooks 'lispm-ui-palette-changed-hook)
       lispm-ui-current-palette)))
 
+(defun lispm-ui-palette-apply-preset (preset)
+  "Apply named palette PRESET plist directly to `lispm-ui-current-palette'.
+Derives any missing slots from PRESET's `:content', `:text', `:dim', and
+`:accent' colours, merges PRESET on top, updates LispM UI faces and FRP
+signals, and runs `lispm-ui-palette-changed-hook'.  Return the palette."
+  (let* ((content (or (plist-get preset :content) "#FFFFFF"))
+         (text (or (plist-get preset :text) "#000000"))
+         (dim (or (plist-get preset :dim) "#777777"))
+         (accent (or (plist-get preset :accent) "#6363CE"))
+         (derived (lispm-ui-derive-palette content text dim accent)))
+    (setq lispm-ui-current-palette (lispm-ui-merge-palette derived preset)
+          lispm-ui-palette-generation (1+ lispm-ui-palette-generation))
+    (lispm-ui--set-faces)
+    (lispm-ui-frp-batch
+      (lispm-ui-signal-set lispm-ui-palette-signal lispm-ui-current-palette)
+      (lispm-ui-signal-set lispm-ui-palette-generation-signal lispm-ui-palette-generation))
+    (run-hooks 'lispm-ui-palette-changed-hook)
+    lispm-ui-current-palette))
+
 (defun lispm-ui-palette-follow-theme ()
   "Derive the palette now, and again whenever a theme is enabled."
   (add-hook 'enable-theme-functions #'lispm-ui-palette-update)

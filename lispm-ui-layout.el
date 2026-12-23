@@ -258,9 +258,9 @@ Elements eq to `flex' / `:spacer' expand evenly when WIDTH is provided."
            (joined (lispm-ui-vstack sections :gap 'xs)))
       (mapconcat (lambda (ln)
                    (let ((row (concat pad-sp ln pad-sp)))
-                     (if bg
-                         (propertize row 'font-lock-face `(:background ,bg :extend t))
-                       row)))
+                     (when bg
+                       (add-face-text-property 0 (length row) `(:background ,bg) t row))
+                     row))
                  (split-string joined "\n")
                  "\n"))))
 

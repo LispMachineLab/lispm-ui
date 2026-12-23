@@ -183,9 +183,11 @@
    (lispm-ui-example-notes-back    :key "["   :label "Back"      :help "Previous route")))
 
 ;;;###autoload
-(defun lispm-ui-example-notes ()
-  "Launch the standalone LispM UI Notes example."
+(defun lispm-ui-example-notes (&optional look)
+  "Launch the standalone LispM UI Notes example in LOOK (default `classic')."
   (interactive)
+  (when (or look (null lispm-ui-current-palette))
+    (lispm-ui-look-apply (or look 'classic)))
   (lispm-kit-app-launch 'lispm-ui-example-notes-app))
 
 (provide 'lispm-ui-example-notes)

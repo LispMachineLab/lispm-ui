@@ -56,13 +56,12 @@
                                    :tone (if clamp 'accent 'neutral))
      :width 460)
     (insert "\n\n  ")
-    (lispm-ui-insert-button (format "− %d" step)
-                            (lambda () (lispm-ui-example-counter--apply app (- step)))
-                            :variant 'secondary)
+    (lispm-ui-insert-push-button (format "− %d" step)
+                                 (lambda () (lispm-ui-example-counter--apply app (- step))))
     (insert "  ")
-    (lispm-ui-insert-button (format "+ %d" step)
-                            (lambda () (lispm-ui-example-counter--apply app step))
-                            :variant 'primary)
+    (lispm-ui-insert-push-button (format "+ %d" step)
+                                 (lambda () (lispm-ui-example-counter--apply app step))
+                                 :default t)
     (insert "  ")
     (lispm-ui-insert-button "Reset"
                             (lambda () (lispm-ui-example-counter--apply app nil))
@@ -73,6 +72,13 @@
      step
      (lambda (new-step)
        (lispm-kit-app-dispatch app (lambda (s) (plist-put s :step new-step)))))
+    (insert "\n\n  OS Look:    ")
+    (lispm-ui-insert-segmented
+     '((classic . "OS 9") (win3 . "Win 3.2") (os2 . "OS/2")
+       (genera . "Genera") (phosphor . "Phosphor") (neon . "Neon"))
+     lispm-ui-look
+     (lambda (new-look)
+       (lispm-ui-look-apply new-look)))
     (insert "\n\n  ")
     (lispm-ui-insert-switch
      "Clamp value to 0..10"
@@ -122,9 +128,11 @@
    (lispm-ui-example-counter-reset :key "0" :label "Reset"     :help "Reset to 0")))
 
 ;;;###autoload
-(defun lispm-ui-example-counter ()
-  "Launch the standalone LispM UI counter example."
+(defun lispm-ui-example-counter (&optional look)
+  "Launch the standalone LispM UI counter example in LOOK (default `classic')."
   (interactive)
+  (when (or look (null lispm-ui-current-palette))
+    (lispm-ui-look-apply (or look 'classic)))
   (lispm-kit-app-launch 'lispm-ui-example-counter-app))
 
 (provide 'lispm-ui-example-counter)

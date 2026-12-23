@@ -21,10 +21,12 @@
   "Last submitted alist from `lispm-ui-example-settings-form'.")
 
 ;;;###autoload
-(defun lispm-ui-example-settings-form (&optional on-submit)
-  "Open a standalone LispM UI Form 2.0 settings dialog.
+(defun lispm-ui-example-settings-form (&optional on-submit look)
+  "Open a standalone LispM UI Form 2.0 settings dialog in LOOK (default `classic').
 When ON-SUBMIT is non-nil, call it with the submitted values alist."
   (interactive)
+  (when (or look (null lispm-ui-current-palette))
+    (lispm-ui-look-apply (or look 'classic)))
   (let ((buf
          (lispm-ui-form
           "Workspace Preferences"

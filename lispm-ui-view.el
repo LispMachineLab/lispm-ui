@@ -41,12 +41,14 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'face-remap)
 (require 'seq)
 (require 'subr-x)
 (require 'button)
 (require 'wid-edit)
 (require 'lispm-ui-base)
 (require 'lispm-ui-frp)
+(require 'lispm-ui-look)
 (require 'lispm-ui-palette)
 (require 'lispm-ui-tokens)
 (require 'lispm-ui-controls)
@@ -67,6 +69,18 @@
 
 (defvar-local lispm-ui-view-render-function nil
   "Zero-argument refresh callback invoked by `lispm-ui-view-refresh' (`g').")
+
+(defvar-local lispm-ui-view-surface :chrome
+  "Palette slot used as the buffer background in `lispm-ui-view-mode'.
+Defaults to `:chrome' so standalone LispM UI buffers inherit the active
+look's authentic surface colour.  Set to `:content' for document views
+or nil to disable automatic surface face remapping.")
+
+(defvar-local lispm-ui-view--surface-cookies nil
+  "List of `face-remap-add-relative' cookies managed by `lispm-ui-view-mode'.")
+
+(defvar-local lispm-ui-view--surface-refreshing nil
+  "Guard preventing re-entrant refresh inside reactive look/palette effects.")
 
 ;;;; Interactive focus traversal & mouse hygiene
 
@@ -159,8 +173,31 @@
 
 ;;;; Buffer hygiene base mode
 
+(defun lispm-ui-view--clear-surface ()
+  "Remove buffer-local surface face remappings installed by `lispm-ui-view-mode'."
+  (dolist (cookie lispm-ui-view--surface-cookies)
+    (face-remap-remove-relative cookie))
+  (setq lispm-ui-view--surface-cookies nil))
+
+(defun lispm-ui-view--apply-surface ()
+  "Remap buffer `default' and `fringe' faces from `lispm-ui-current-palette'."
+  (lispm-ui-view--clear-surface)
+  (when (and lispm-ui-view-surface lispm-ui-current-palette)
+    (let ((bg (plist-get lispm-ui-current-palette lispm-ui-view-surface))
+          (fg (plist-get lispm-ui-current-palette :text)))
+      (when (stringp bg)
+        (push (face-remap-add-relative
+               'default
+               (if (stringp fg)
+                   `(:background ,bg :foreground ,fg)
+                 `(:background ,bg)))
+              lispm-ui-view--surface-cookies)
+        (push (face-remap-add-relative 'fringe `(:background ,bg))
+              lispm-ui-view--surface-cookies)))))
+
 (defun lispm-ui-view--dispose-scope ()
   "Dispose `lispm-ui-view-scope' for the current buffer if present."
+  (lispm-ui-view--clear-surface)
   (when (lispm-ui-scope-p lispm-ui-view-scope)
     (lispm-ui-scope-dispose lispm-ui-view-scope)
     (setq lispm-ui-view-scope nil)))
@@ -198,6 +235,22 @@
   (lispm-ui-view--dispose-scope)
   (setq lispm-ui-view-scope
         (lispm-ui-scope-attach-buffer (lispm-ui-scope-create) (current-buffer)))
+  (let ((buf (current-buffer))
+        (mounted nil))
+    (lispm-ui-with-scope lispm-ui-view-scope
+      (lispm-ui-effect
+       (list lispm-ui-palette-signal lispm-ui-look-signal)
+       (lambda (&rest _)
+         (when (buffer-live-p buf)
+           (with-current-buffer buf
+             (lispm-ui-view--apply-surface)
+             (when (and mounted
+                        (not lispm-ui-view--surface-refreshing)
+                        (functionp lispm-ui-view-render-function))
+               (let ((lispm-ui-view--surface-refreshing t))
+                 (funcall lispm-ui-view-render-function))))
+           (setq mounted t)))
+       t)))
   (add-hook 'change-major-mode-hook #'lispm-ui-view--dispose-scope nil t)
   (add-hook 'post-command-hook #'lispm-ui-show-focus nil t)
   (setq-local revert-buffer-function #'lispm-ui-view-refresh))

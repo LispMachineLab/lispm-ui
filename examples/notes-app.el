@@ -36,11 +36,11 @@
 (defun lispm-ui-example-notes--render-sidebar (app state)
   "Render the clickable note list sidebar for APP and STATE."
   (let ((selected (plist-get state :selected)))
-    (insert "\n ")
-    (lispm-ui-insert-button "+ New Note"
-                            (lambda () (lispm-ui-example-notes-add))
-                            :variant 'primary)
-    (insert "\n\n" (lispm-ui-divider :width 176) "\n\n")
+    (insert (lispm-ui-list-header '(("Notes" 184 t))) "\n\n ")
+    (lispm-ui-insert-push-button "+ New Note"
+                                 (lambda () (lispm-ui-example-notes-add))
+                                 :default t)
+    (insert "\n\n")
     (dolist (note (plist-get state :notes))
       (let* ((id (plist-get note :id))
              (title (plist-get note :title))
@@ -57,29 +57,25 @@
     nil))
 
 (defun lispm-ui-example-notes--render-index (app state _params)
-  "Render the main note reader card for APP and STATE."
+  "Render the main note reader pane for APP and STATE."
   (let ((note (lispm-ui-example-notes--find state (plist-get state :selected))))
-    (insert "\n")
+    (insert (lispm-ui-title-bar (if note (plist-get note :title) "Notes") 480 t) "\n\n")
     (if note
         (progn
-          (lispm-ui-insert-card
-           (lispm-ui-markdown (plist-get note :body) :width 56)
-           :title (plist-get note :title)
-           :subtitle (format "ID: %s" (plist-get note :id))
-           :header-right (lispm-ui-badge (or (plist-get note :tag) "Note") :tone 'info)
-           :width 460)
-          (insert "\n\n  ")
-          (lispm-ui-insert-button
+          (insert "  " (lispm-ui-group-edge 456 (or (plist-get note :tag) "Note")) "\n\n")
+          (dolist (line (split-string (lispm-ui-markdown (plist-get note :body) :width 52) "\n"))
+            (insert "    " line "\n"))
+          (insert "\n  " (lispm-ui-group-edge 456 nil t) "\n\n  ")
+          (lispm-ui-insert-push-button
            "Inspect Metadata"
            (lambda ()
              (lispm-kit-app-navigate app 'detail (list :id (plist-get note :id))
-                                     (plist-get note :title)))
-           :variant 'secondary)
+                                     (plist-get note :title))))
           (insert "  ")
-          (lispm-ui-insert-button
+          (lispm-ui-insert-push-button
            "+ New Note"
            (lambda () (lispm-ui-example-notes-add))
-           :variant 'primary)
+           :default t)
           (insert "\n"))
       (insert (lispm-ui-empty-state "No notes yet"
                                     :description "Create your first note to get started."
@@ -183,9 +179,11 @@
    (lispm-ui-example-notes-back    :key "["   :label "Back"      :help "Previous route")))
 
 ;;;###autoload
-(defun lispm-ui-example-notes ()
-  "Launch the standalone LispM UI Notes example."
+(defun lispm-ui-example-notes (&optional look)
+  "Launch the standalone LispM UI Notes example in LOOK (default `classic')."
   (interactive)
+  (when (or look (null lispm-ui-current-palette))
+    (lispm-ui-look-apply (or look 'classic)))
   (lispm-kit-app-launch 'lispm-ui-example-notes-app))
 
 (provide 'lispm-ui-example-notes)

@@ -34,59 +34,67 @@
     (lispm-kit-app-notify app "Counter reset to 0" :tone 'info :duration 2)))
 
 (defun lispm-ui-example-counter--render (app state _params)
-  "Render the interactive counter UI for APP and STATE."
+  "Render the interactive counter UI for APP and STATE using native OS controls."
   (let* ((count (or (plist-get state :count) 0))
          (step (or (plist-get state :step) 1))
          (clamp (plist-get state :clamp))
-         (tone (cond ((>= count lispm-ui-example-counter--goal) 'success)
-                     ((< count 0) 'warning)
-                     (t 'info)))
-         (clamped (max 0 (min lispm-ui-example-counter--goal count))))
-    (insert "\n")
-    (lispm-ui-insert-card
-     (concat
-      "Current value:  "
-      (lispm-ui-badge (format "%d / %d" count lispm-ui-example-counter--goal) :tone tone)
-      "\n\n"
-      (lispm-ui-progress clamped :max lispm-ui-example-counter--goal :width 260
-                         :label (format "%d%%" (/ (* clamped 100) lispm-ui-example-counter--goal))))
-     :title "Reactive Counter"
-     :subtitle "Pure lispm-ui controls backed by FRP store"
-     :header-right (lispm-ui-badge (if clamp "Clamped" "Unbounded")
-                                   :tone (if clamp 'accent 'neutral))
-     :width 460)
-    (insert "\n\n  ")
-    (lispm-ui-insert-button (format "− %d" step)
-                            (lambda () (lispm-ui-example-counter--apply app (- step)))
-                            :variant 'secondary)
+         (clamped (max 0 (min lispm-ui-example-counter--goal count)))
+         (pct (/ (* clamped 100) lispm-ui-example-counter--goal)))
+    (insert (lispm-ui-title-bar "Counter" 500 t) "\n\n ")
+    (lispm-ui-insert-tabs
+     '((:id classic  :label "OS 9")
+       (:id win3     :label "Win 3.2")
+       (:id os2      :label "OS/2")
+       (:id genera   :label "Genera")
+       (:id phosphor :label "Phosphor")
+       (:id neon     :label "Neon"))
+     lispm-ui-look
+     (lambda (new-look) (lispm-ui-look-apply new-look))
+     :width 480)
+    (insert "\n\n  " (lispm-ui-group-edge 468 "Reactive Counter") "\n\n")
+    (insert "    "
+            (propertize (format "Value: %d / %d" count lispm-ui-example-counter--goal)
+                        'face 'lispm-ui-title)
+            "    "
+            (propertize (if clamp "(Clamped 0..10)" "(Unbounded)") 'face 'lispm-ui-small)
+            "\n\n    "
+            (lispm-ui-progress clamped :max lispm-ui-example-counter--goal :width 300
+                               :label (format "%d%%" pct))
+            "\n\n    ")
+    (lispm-ui-insert-push-button (format "− %d" step)
+                                 (lambda () (lispm-ui-example-counter--apply app (- step))))
     (insert "  ")
-    (lispm-ui-insert-button (format "+ %d" step)
-                            (lambda () (lispm-ui-example-counter--apply app step))
-                            :variant 'primary)
+    (lispm-ui-insert-push-button (format "+ %d" step)
+                                 (lambda () (lispm-ui-example-counter--apply app step))
+                                 :default t)
     (insert "  ")
-    (lispm-ui-insert-button "Reset"
-                            (lambda () (lispm-ui-example-counter--apply app nil))
-                            :variant 'danger)
-    (insert "\n\n  Step size:  ")
-    (lispm-ui-insert-segmented
-     '((1 . "1") (5 . "5") (10 . "10"))
-     step
-     (lambda (new-step)
-       (lispm-kit-app-dispatch app (lambda (s) (plist-put s :step new-step)))))
-    (insert "\n\n  ")
-    (lispm-ui-insert-switch
+    (lispm-ui-insert-push-button "Reset"
+                                 (lambda () (lispm-ui-example-counter--apply app nil)))
+    (insert "\n  " (lispm-ui-group-edge 468 nil t) "\n\n")
+    (insert "  " (lispm-ui-group-edge 468 "Options") "\n\n    "
+            (propertize "Step size:" 'face 'lispm-ui-list) "   ")
+    (dolist (val '(1 5 10))
+      (lispm-ui-insert-radio-button
+       (number-to-string val)
+       (eql step val)
+       (lambda ()
+         (lispm-kit-app-dispatch app (lambda (s) (plist-put s :step val)))))
+      (insert "    "))
+    (insert "\n\n    ")
+    (lispm-ui-insert-check-box
      "Clamp value to 0..10"
      clamp
-     (lambda (on)
+     (lambda ()
        (lispm-kit-app-dispatch
         app
         (lambda (s)
-          (let* ((s1 (plist-put s :clamp on))
+          (let* ((on (not (plist-get s :clamp)))
+                 (s1 (plist-put s :clamp on))
                  (c (or (plist-get s1 :count) 0)))
             (if on
                 (plist-put s1 :count (max 0 (min lispm-ui-example-counter--goal c)))
               s1))))))
-    (insert "\n")
+    (insert "\n  " (lispm-ui-group-edge 468 nil t) "\n")
     nil))
 
 (defun lispm-ui-example-counter-inc ()
@@ -122,9 +130,11 @@
    (lispm-ui-example-counter-reset :key "0" :label "Reset"     :help "Reset to 0")))
 
 ;;;###autoload
-(defun lispm-ui-example-counter ()
-  "Launch the standalone LispM UI counter example."
+(defun lispm-ui-example-counter (&optional look)
+  "Launch the standalone LispM UI counter example in LOOK (default `classic')."
   (interactive)
+  (when (or look (null lispm-ui-current-palette))
+    (lispm-ui-look-apply (or look 'classic)))
   (lispm-kit-app-launch 'lispm-ui-example-counter-app))
 
 (provide 'lispm-ui-example-counter)

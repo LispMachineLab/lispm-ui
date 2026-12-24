@@ -122,6 +122,31 @@ replaces its properties.  Return NAME."
       (setq lispm-ui-looks (append lispm-ui-looks (list (cons name stored))))))
   name)
 
+(defun lispm-ui-look-extend (name &rest properties)
+  "Merge PROPERTIES onto look NAME in `lispm-ui-looks', defining it if absent.
+If both the existing look and PROPERTIES supply `:metrics', those plists
+are merged key by key so callers can extend metrics without replacing
+them.  Return NAME."
+  (if-let* ((cell (assq name lispm-ui-looks)))
+      (let ((stored (copy-sequence (cdr cell))))
+        (cl-loop for (key value) on properties by #'cddr
+                 do (if (and (eq key :metrics)
+                             (listp value)
+                             (listp (plist-get stored :metrics)))
+                        (let ((merged (copy-sequence (plist-get stored :metrics))))
+                          (cl-loop for (mkey mval) on value by #'cddr
+                                   do (setq merged (plist-put merged mkey mval)))
+                          (setq stored (plist-put stored :metrics merged)))
+                      (setq stored (plist-put stored key value))))
+        (setcdr cell stored)
+        name)
+    (apply #'lispm-ui-look-define name properties)))
+
+(defun lispm-ui-look-available ()
+  "Return list of available look symbols, starting with `classic'."
+  (let ((names (mapcar #'car lispm-ui-looks)))
+    (if (memq 'classic names) names (cons 'classic names))))
+
 (defun lispm-ui-look-get (property &optional look)
   "Return PROPERTY of LOOK, by default of `lispm-ui-look'."
   (plist-get (alist-get (or look lispm-ui-look) lispm-ui-looks) property))
@@ -158,6 +183,39 @@ look names none."
 (cl-defmethod cl-generic-generalizers ((_specializer (head lispm-ui-look-family)))
   "Support for (lispm-ui-look-family FAMILY) specializers, a look of FAMILY."
   (list lispm-ui-look--family-generalizer))
+
+;;;; Parts shared by built-in looks
+
+(defvar lispm-ui-title-box-margin)
+(declare-function lispm-ui-text-width "lispm-ui-text" (string face))
+
+(defun lispm-ui-look-box-margin (margin)
+  "Return how far in from its end a title bar stands its buttons, given MARGIN.
+Non-classic looks put title bar buttons at the very ends unless the
+window system reserves more than `lispm-ui-title-box-margin' there."
+  (if (> margin (if (boundp 'lispm-ui-title-box-margin) lispm-ui-title-box-margin 4))
+      margin
+    0))
+
+(defconst lispm-ui-look-alert-width 364
+  "Width in pixels of a PC or Genera message box inside its outline.")
+
+(defconst lispm-ui-look-alert-text-x 64
+  "Pixels from a PC or Genera message box's left to its message, past the icon.")
+
+(defvar lispm-ui-look-alert-title "LispM"
+  "The title of PC and Genera message boxes, naming the application asking.")
+
+(defun lispm-ui-look-button-order (buttons)
+  "Return alert BUTTONS in PC/Genera order: default first, Cancel last.
+Each element of BUTTONS is (LABEL VALUE ROLE ...)."
+  (append (seq-filter (lambda (button) (eq (nth 2 button) 'default)) buttons)
+          (seq-filter (lambda (button) (null (nth 2 button))) buttons)
+          (seq-filter (lambda (button) (eq (nth 2 button) 'cancel)) buttons)))
+
+(defun lispm-ui-look-push-button-width (label)
+  "Return the width of a PC/Genera push button reading LABEL, at least 72px."
+  (max 72 (+ 24 (lispm-ui-text-width label 'lispm-ui-title))))
 
 (provide 'lispm-ui-look)
 ;;; lispm-ui-look.el ends here

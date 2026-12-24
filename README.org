@@ -198,7 +198,7 @@ Every panel works from a keyboard without arrow or function keys, as the HHKB is
 
 Its words are written in English and shown in English, German, French, Japanese or Chinese,
 Simplified or Traditional: the language ~lispm-ui-language~ names, else that of the program
-showing it, else the computer's.  [[https://github.com/LispMachineLab/lispm-kit][LispM Kit]] translates them, as it does every LispM
+showing it, else the computer's.  =lispm-kit= (bundled in =lispm-ui=) translates them, as it does every LispM
 program's words; LispM UI keeps only its catalogs, =i18n/=.  A program says its language with a function of
 ~lispm-ui-language-functions~, and calls ~lispm-ui-language-changed~ when it speaks another:
 

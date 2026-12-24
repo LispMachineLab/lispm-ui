@@ -43,6 +43,7 @@
 (require 'lispm-ui-list)
 (require 'lispm-ui-scroll)
 (require 'lispm-ui-window)
+(require 'lispm-ui-tabs)
 (require 'lispm-ui-alert)
 (require 'lispm-ui-menu)
 
@@ -176,6 +177,27 @@ framed in BEVEL (default `:raised')."
                (label-x (+ start (max 4 (/ (- end start title) 2)))))
     (list :start start :end end :title title :label-x label-x :margins (cons lead trail)
           :ridges nil)))
+
+(cl-defmethod lispm-ui-draw-title-bar (palette width title
+                                               &context (lispm-ui-look (lispm-ui-look-family pc))
+                                               &optional active)
+  "Return a PC caption bar WIDTH pixels wide reading TITLE, in PALETTE."
+  (let* ((active (if (null active) t active))
+         (face (if active 'lispm-ui-title 'lispm-ui-title-inactive))
+         (tw (lispm-ui-text-width title face))
+         (layout (lispm-ui-title-layout width tw '(nil nil nil) '(0 . 0)))
+         (fitted (lispm-ui-text-fit title (plist-get layout :title) face)))
+    (lispm-ui-pc-draw-caption palette width active fitted (plist-get layout :label-x))))
+
+(cl-defmethod lispm-ui-draw-tab-edge (palette width
+                                              &context (lispm-ui-look (lispm-ui-look-family pc)))
+  "Return the pane's edge WIDTH pixels wide beside PC tabs."
+  (let* ((h lispm-ui-tab-height)
+         (svg (svg-create width (+ h 3))))
+    (lispm-ui-svg-paint svg 0 0 width h (plist-get palette :chrome))
+    (lispm-ui-svg-paint svg 0 h width 1 (plist-get palette :light))
+    (lispm-ui-svg-paint svg 0 (1+ h) width 2 (plist-get palette :content))
+    svg))
 
 ;;;; Menus
 
@@ -495,6 +517,38 @@ framed in BEVEL (default `:raised')."
         (lispm-ui-svg-content svg title 10 0 h ink 'lispm-ui-title)))
     svg))
 
+(cl-defmethod lispm-ui-draw-tab (palette label width
+                                         &context (lispm-ui-look (eql win3))
+                                         &key front face close focused)
+  "Return a Windows 3.2 tab WIDTH pixels wide reading LABEL."
+  (ignore close focused)
+  (let* ((face (or face 'lispm-ui-title))
+         (h lispm-ui-tab-height)
+         (w width)
+         (svg (svg-create w (+ h 3)))
+         (pane (plist-get palette :content))
+         (light (plist-get palette :light))
+         (shadow (lispm-ui-pc-shadow palette))
+         (outline (plist-get palette :outline))
+         (top (if front 0 2))
+         (bottom (if front (+ h 2) (1- h))))
+    (lispm-ui-svg-paint svg 0 0 w (+ h 3) (plist-get palette :chrome))
+    (unless front
+      (lispm-ui-svg-paint svg 0 h w 1 light)
+      (lispm-ui-svg-paint svg 0 (1+ h) w 2 pane))
+    (lispm-ui-svg-paint svg 1 (1+ top) (- w 2) (- bottom top) pane)
+    (lispm-ui-svg-paint svg 2 top (- w 4) 1 light)
+    (lispm-ui-svg-paint svg 1 (1+ top) 1 (- bottom top) light)
+    (lispm-ui-svg-paint svg (- w 2) (1+ top) 1 (- bottom top) outline)
+    (lispm-ui-svg-paint svg (- w 3) (1+ top) 1 (- bottom top) shadow)
+    (when front
+      (lispm-ui-svg-paint svg 0 h 1 1 light)
+      (lispm-ui-svg-paint svg (1- w) h 1 1 light))
+    (lispm-ui-svg-content
+     svg label (/ (- w (lispm-ui-text-width label face)) 2) top (- h top)
+     (plist-get palette :text) face)
+    svg))
+
 (cl-defmethod lispm-ui-draw-check-box (palette on
                                                &context (lispm-ui-look (eql win3))
                                                &key state focused pad)
@@ -674,6 +728,36 @@ framed in BEVEL (default `:raised')."
       (let ((title-width (lispm-ui-text-width title 'lispm-ui-title)))
         (lispm-ui-svg-paint svg 6 0 (+ title-width 8) h (plist-get palette :content))
         (lispm-ui-svg-content svg title 10 0 h (plist-get palette :text) 'lispm-ui-title)))
+    svg))
+
+(cl-defmethod lispm-ui-draw-tab (palette label width
+                                         &context (lispm-ui-look (eql os2))
+                                         &key front face close focused)
+  "Return an OS/2 2.0 notebook tab WIDTH pixels wide reading LABEL."
+  (ignore close focused)
+  (let* ((face (or face 'lispm-ui-title))
+         (h lispm-ui-tab-height)
+         (w width)
+         (svg (svg-create w (+ h 3)))
+         (page (plist-get palette :content))
+         (light (plist-get palette :light))
+         (shadow (lispm-ui-pc-shadow palette))
+         (top (if front 0 2))
+         (bottom (if front (+ h 2) (1- h))))
+    (lispm-ui-svg-paint svg 0 0 w (+ h 3) (plist-get palette :chrome))
+    (unless front
+      (lispm-ui-svg-paint svg 0 h w 1 light)
+      (lispm-ui-svg-paint svg 0 (1+ h) w 2 page))
+    (lispm-ui-svg-paint svg 1 (1+ top) (- w 2) (- bottom top)
+                        (if front page (plist-get palette :chrome)))
+    (lispm-ui-svg-paint svg 3 top (- w 6) 1 light)
+    (lispm-ui-svg-paint svg 2 (1+ top) 1 1 light)
+    (lispm-ui-svg-paint svg 1 (+ top 2) 1 (- bottom top 1) light)
+    (lispm-ui-svg-paint svg (- w 3) (1+ top) 1 1 shadow)
+    (lispm-ui-svg-paint svg (- w 2) (+ top 2) 1 (- bottom top 1) shadow)
+    (lispm-ui-svg-content
+     svg label (/ (- w (lispm-ui-text-width label face)) 2) top (- h top)
+     (plist-get palette :text) face)
     svg))
 
 (cl-defmethod lispm-ui-draw-check-box (palette on

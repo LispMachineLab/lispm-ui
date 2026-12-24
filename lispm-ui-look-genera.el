@@ -43,6 +43,7 @@
 (require 'lispm-ui-list)
 (require 'lispm-ui-scroll)
 (require 'lispm-ui-window)
+(require 'lispm-ui-tabs)
 (require 'lispm-ui-alert)
 (require 'lispm-ui-menu)
 
@@ -125,6 +126,49 @@
                (label-x (+ start 6)))
     (list :start start :end end :title title :label-x label-x :margins (cons lead trail)
           :ridges nil)))
+
+(cl-defmethod lispm-ui-draw-title-bar (palette width title
+                                               &context (lispm-ui-look (lispm-ui-genera-look genera))
+                                               &optional active)
+  "Return a Genera 1-bit pane header WIDTH pixels wide reading TITLE."
+  (let* ((active (if (null active) t active))
+         (face (if active 'lispm-ui-title 'lispm-ui-title-inactive))
+         (tw (lispm-ui-text-width title face))
+         (layout (lispm-ui-title-layout width tw '(nil nil nil) '(0 . 0)))
+         (fitted (lispm-ui-text-fit title (plist-get layout :title) face)))
+    (lispm-ui-genera-draw-caption palette width active fitted (plist-get layout :label-x))))
+
+(cl-defmethod lispm-ui-draw-tab (palette label width
+                                         &context (lispm-ui-look (lispm-ui-genera-look genera))
+                                         &key front face close focused)
+  "Return a 1-bit Genera tab WIDTH pixels wide reading LABEL."
+  (ignore close focused)
+  (let* ((face (or face 'lispm-ui-title))
+         (h lispm-ui-tab-height)
+         (w width)
+         (svg (svg-create w (+ h 3)))
+         (outline (plist-get palette :outline))
+         (bg (if front outline (plist-get palette :content)))
+         (fg (if front (plist-get palette :content) outline)))
+    (lispm-ui-svg-paint svg 0 0 w (+ h 3) (plist-get palette :chrome))
+    (lispm-ui-svg-paint svg 0 (1+ h) w 2 (plist-get palette :content))
+    (lispm-ui-svg-paint svg 0 h w 1 outline)
+    (lispm-ui-svg-paint svg 1 1 (- w 2) h bg)
+    (lispm-ui-svg-outline svg 1 1 (- w 2) (1+ h) outline)
+    (lispm-ui-svg-content
+     svg (lispm-ui-genera-ink-label label fg)
+     (/ (- w (lispm-ui-text-width label face)) 2) 1 h fg face)
+    svg))
+
+(cl-defmethod lispm-ui-draw-tab-edge (palette width
+                                              &context (lispm-ui-look (lispm-ui-genera-look genera)))
+  "Return the pane's top edge WIDTH pixels wide beside Genera tabs."
+  (let* ((h lispm-ui-tab-height)
+         (svg (svg-create width (+ h 3))))
+    (lispm-ui-svg-paint svg 0 0 width h (plist-get palette :chrome))
+    (lispm-ui-svg-paint svg 0 h width 1 (plist-get palette :outline))
+    (lispm-ui-svg-paint svg 0 (1+ h) width 2 (plist-get palette :content))
+    svg))
 
 ;;;; 1-bit Command Menus and Notification Alerts
 

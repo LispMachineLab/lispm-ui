@@ -142,5 +142,35 @@ of ridges stays on either side."
     (list :start start :end end :title title :label-x label-x :margins (cons lead trail)
           :ridges (list (cons from (- label-x pad)) (cons (+ label-x title pad) to)))))
 
+(cl-defgeneric lispm-ui-draw-title-bar (palette width title &optional active)
+  "Return an SVG of a standalone title bar WIDTH pixels wide reading TITLE.
+Default method draws Mac OS 9's classic pinstripe title bar with six
+horizontal ridges flanking the centred bold title."
+  (let* ((active (if (null active) t active))
+         (face (if active 'lispm-ui-title 'lispm-ui-title-inactive))
+         (tw (lispm-ui-text-width title face))
+         (layout (lispm-ui-title-layout width tw '(nil nil nil) '(0 . 0)))
+         (fitted (lispm-ui-text-fit title (plist-get layout :title) face)))
+    (lispm-ui-draw-title-part
+     palette width
+     :active active
+     :ridges (plist-get layout :ridges)
+     :label fitted
+     :label-x (plist-get layout :label-x)
+     :lead t :trail t)))
+
+(defun lispm-ui-title-bar (title width &optional active)
+  "Return a look-styled title bar WIDTH pixels wide reading TITLE as a string."
+  (let ((active (if (null active) t active)))
+    (if (lispm-ui-tty-p)
+        (propertize (format " %s " title) 'face 'lispm-ui-title)
+      (propertize (if (string-empty-p title) " " title)
+                  'display
+                  (lispm-ui-look-image
+                   (list 'title-bar width title active)
+                   (lambda ()
+                     (lispm-ui-draw-title-bar
+                      lispm-ui-current-palette width title active)))))))
+
 (provide 'lispm-ui-window)
 ;;; lispm-ui-window.el ends here

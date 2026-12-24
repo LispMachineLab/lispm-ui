@@ -44,6 +44,7 @@
 (require 'lispm-ui-list)
 (require 'lispm-ui-scroll)
 (require 'lispm-ui-window)
+(require 'lispm-ui-tabs)
 (require 'lispm-ui-alert)
 (require 'lispm-ui-menu)
 
@@ -186,6 +187,80 @@
                           (+ start (max 4 (/ (- end start title) 2))))))
     (list :start start :end end :title title :label-x label-x :margins (cons lead trail)
           :ridges nil)))
+
+(cl-defmethod lispm-ui-draw-title-bar (palette width title
+                                               &context (lispm-ui-look (lispm-ui-look-family glow))
+                                               &optional active)
+  "Return a glowing title bar WIDTH pixels wide reading TITLE, in PALETTE."
+  (let* ((active (if (null active) t active))
+         (h lispm-ui-title-bar-height)
+         (svg (lispm-ui-glow--create width h))
+         (face (if active 'lispm-ui-title 'lispm-ui-title-inactive))
+         (ink (plist-get palette (if active :title-text :title-inactive-text)))
+         (glow (lispm-ui-glow-color palette :glow))
+         (tw (lispm-ui-text-width title face))
+         (layout (lispm-ui-title-layout width tw '(nil nil nil) '(0 . 0)))
+         (fitted (lispm-ui-text-fit title (plist-get layout :title) face))
+         (label-x (plist-get layout :label-x)))
+    (if (not active)
+        (lispm-ui-svg-paint svg 0 0 width h (plist-get palette :title-inactive))
+      (pcase (lispm-ui-look-metric :title-style)
+        ('gradient
+         (let* ((defs (lispm-ui-glow--node svg 'defs))
+                (grad (lispm-ui-glow--node defs 'linearGradient :id "title"
+                                           :gradientUnits "userSpaceOnUse"
+                                           :x1 0 :y1 0 :x2 width :y2 0)))
+           (lispm-ui-glow--node grad 'stop :offset 0 :stop-color (plist-get palette :title))
+           (lispm-ui-glow--node grad 'stop :offset 1
+                                :stop-color (lispm-ui-glow-color palette :title-end))
+           (lispm-ui-glow--node svg 'rect :x 0 :y 0 :width width :height h
+                                :fill "url(#title)")))
+        (_
+         (lispm-ui-svg-paint svg 0 0 width h (plist-get palette :title))
+         (cl-loop for y from 1 below (- h 2) by 3
+                  do (lispm-ui-glow--node svg 'rect :x 0 :y y :width width :height 1
+                                          :fill glow :fill-opacity 0.18)))))
+    (lispm-ui-svg-paint svg 0 (- h (if active 2 1)) width (if active 2 1)
+                        (if active glow (plist-get palette :border-inactive)))
+    (lispm-ui-svg-content
+     (if active (lispm-ui-glow--glowing svg) svg)
+     (lispm-ui-glow--ink-label fitted ink) label-x 0 (1- h) ink face)
+    svg))
+
+(cl-defmethod lispm-ui-draw-tab (palette label width
+                                         &context (lispm-ui-look (lispm-ui-look-family glow))
+                                         &key front face close focused)
+  "Return a glowing tab WIDTH pixels wide reading LABEL."
+  (ignore close focused)
+  (let* ((face (or face 'lispm-ui-title))
+         (h lispm-ui-tab-height)
+         (w width)
+         (svg (lispm-ui-glow--create w (+ h 3)))
+         (glow (lispm-ui-glow-color palette :glow))
+         (line (plist-get palette :border-inactive))
+         (top (if front 0 2)))
+    (lispm-ui-svg-paint svg 0 0 w (+ h 3) (plist-get palette :chrome))
+    (unless front
+      (lispm-ui-svg-paint svg 0 h w 1 glow))
+    (lispm-ui-glow--path svg (format "M0.5,%s V%s L%s,%s H%s V%s"
+                                     (+ h (if front 3 0)) (+ top 6)
+                                     6.5 (+ top 0.5) (- w 0.5) (+ h (if front 3 0)))
+                         :fill (if front (plist-get palette :chrome) (plist-get palette :header))
+                         :stroke (if front glow line))
+    (lispm-ui-svg-content
+     (if front (lispm-ui-glow--glowing svg) svg)
+     label (/ (- w (lispm-ui-text-width label face)) 2) top (- h top)
+     (if front glow (plist-get palette :muted)) face)
+    svg))
+
+(cl-defmethod lispm-ui-draw-tab-edge (palette width
+                                              &context (lispm-ui-look (lispm-ui-look-family glow)))
+  "Return the pane's edge WIDTH pixels wide beside glowing tabs."
+  (let* ((h lispm-ui-tab-height)
+         (svg (svg-create width (+ h 3))))
+    (lispm-ui-svg-paint svg 0 0 width (+ h 3) (plist-get palette :chrome))
+    (lispm-ui-svg-paint svg 0 h width 1 (lispm-ui-glow-color palette :glow))
+    svg))
 
 ;;;; Menus
 

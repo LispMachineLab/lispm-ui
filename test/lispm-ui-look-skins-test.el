@@ -68,8 +68,11 @@
         (should (listp pal))
         (should (equal (plist-get pal :chrome)
                        (plist-get (lispm-ui-look-palette look) :chrome)))
-        ;; Title layout
+        ;; Title layout, title bar, and tabs
         (should (plist-get (lispm-ui-title-layout 320 80) :label-x))
+        (should (consp (lispm-ui-draw-title-bar pal 320 "Window" t)))
+        (should (consp (lispm-ui-draw-tab pal "General" 80 :front t)))
+        (should (consp (lispm-ui-draw-tab-edge pal 40)))
         ;; Push button & bevel button & focus ring
         (let ((svg (svg-create 160 60)))
           (lispm-ui-svg-push-button svg 4 4 pal "OK" 80 :default t :focused t)

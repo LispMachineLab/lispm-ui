@@ -137,9 +137,10 @@ the right."
 ;;;; Chinese and Japanese type
 
 (defconst lispm-ui-text-cjk-families
-  '((ja "Hiragino Sans" "Hiragino Kaku Gothic ProN" "Noto Sans CJK JP")
-    (zh-Hant "PingFang TC" "Noto Sans CJK TC")
-    (zh-Hans "PingFang SC" "Noto Sans CJK SC"))
+  '((ja "Hiragino Sans" "Hiragino Kaku Gothic ProN" "Noto Sans CJK JP"
+        "Yu Gothic UI" "Meiryo UI")
+    (zh-Hant "PingFang TC" "Noto Sans CJK TC" "Microsoft JhengHei UI")
+    (zh-Hans "PingFang SC" "Noto Sans CJK SC" "Microsoft YaHei UI"))
   "The proportional families Chinese and Japanese are drawn in, by
 language: (TAG FAMILY...), the first installed taken.  Another language
 draws them as Simplified Chinese does.  The fonts of the classic look

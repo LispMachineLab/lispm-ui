@@ -84,6 +84,7 @@
 (require 'subr-x)
 
 (declare-function lispm-exec "lispm-exec" (program args callback &rest keys))
+(declare-function zlib-decompress-region "decompress.c" (start end &optional allow-partial))
 
 (defgroup lispm-prebuilt nil
   "Native code of LispM's packages, downloaded and checked."
@@ -106,7 +107,9 @@ kernel fetch.")
   '(("aarch64-apple-darwin" . "\\`\\(?:aarch64\\|arm64\\)-apple-darwin")
     ("x86_64-apple-darwin" . "\\`x86_64-apple-darwin")
     ("aarch64-unknown-linux-gnu" . "\\`aarch64-[^-]+-linux-gnu\\'")
-    ("x86_64-unknown-linux-gnu" . "\\`x86_64-[^-]+-linux-gnu\\'"))
+    ("x86_64-unknown-linux-gnu" . "\\`x86_64-[^-]+-linux-gnu\\'")
+    ("x86_64-pc-windows-msvc" . "\\`x86_64-[^-]+-\\(?:mingw32\\|windows\\)")
+    ("aarch64-pc-windows-msvc" . "\\`\\(?:aarch64\\|arm64\\)-[^-]+-\\(?:mingw32\\|windows\\)"))
   "The targets known, and the `system-configuration' each is published for.")
 
 (defvar lispm-prebuilt--specs (make-hash-table :test #'eq)
@@ -176,12 +179,19 @@ it returns now."
 
 (defun lispm-prebuilt--directory-p (name)
   "Return non-nil when NAME's asset unpacks into a directory."
-  (string-suffix-p ".tar.gz" (lispm-prebuilt--spec name :asset)))
+  (let ((asset (lispm-prebuilt--spec name :asset)))
+    (or (string-suffix-p ".tar.gz" asset)
+        (string-suffix-p ".zip" asset))))
+
+(defun lispm-prebuilt--executable-suffix (target)
+  "Return the executable file name suffix for TARGET."
+  (if (and target (string-match-p "-windows-" target)) ".exe" ""))
 
 (defun lispm-prebuilt--expand (template &optional target version)
-  "Return TEMPLATE with %t TARGET, %e its suffix and %v VERSION."
+  "Return TEMPLATE with %t TARGET, %e suffix, %x executable suffix and %v VERSION."
   (format-spec template `((?t . ,(or target ""))
                           (?e . ,(if target (lispm-prebuilt-suffix target) ""))
+                          (?x . ,(lispm-prebuilt--executable-suffix target))
                           (?v . ,(or version "")))))
 
 ;;;; Sources and their version
@@ -267,7 +277,9 @@ nil when it is published for none there."
 
 (defun lispm-prebuilt-suffix (target)
   "Return the file name suffix of a library for TARGET."
-  (if (string-suffix-p "-apple-darwin" target) ".dylib" ".so"))
+  (cond ((string-match-p "-windows-" target) ".dll")
+        ((string-suffix-p "-apple-darwin" target) ".dylib")
+        (t ".so")))
 
 (defun lispm-prebuilt-asset (name target)
   "Return the name of what NAME publishes for TARGET."
@@ -333,13 +345,63 @@ checked for them."
 (defun lispm-prebuilt--build-needs (name)
   (or (lispm-prebuilt--spec name :build-needs) (car (lispm-prebuilt--spec name :build))))
 
+(defun lispm-prebuilt--zlib-p (name)
+  "Return non-nil when NAME's single-file archive can be unpacked with zlib."
+  (and (not (lispm-prebuilt--directory-p name))
+       (fboundp 'zlib-available-p)
+       (zlib-available-p)))
+
+(defun lispm-prebuilt--use-zlib-p (name)
+  "Return non-nil when NAME should unpack in-process with zlib.
+Prefer external `gzip' whenever available so background extraction
+stays asynchronous and multi-member gzip streams work identically."
+  (and (lispm-prebuilt--zlib-p name)
+       (not (executable-find "gzip"))))
+
+(defun lispm-prebuilt--bsdtar-p (program)
+  "Return non-nil when PROGRAM is a bsdtar executable capable of reading ZIP."
+  (and program
+       (with-temp-buffer
+         (and (eql 0 (ignore-errors (call-process program nil t nil "--version")))
+              (string-match-p "bsdtar" (buffer-string))))))
+
+(defun lispm-prebuilt--zip-unpacker ()
+  "Return `(KIND . PROGRAM)' for a ZIP-capable extractor, or nil.
+KIND is `unzip', `bsdtar', or `powershell'.  Never selects GNU tar."
+  (or (when-let* ((unzip (executable-find "unzip")))
+        (cons 'unzip unzip))
+      (when (eq system-type 'windows-nt)
+        (let* ((env-root (getenv "SystemRoot"))
+               (sysroot (if (and env-root (not (string-empty-p env-root)))
+                            env-root
+                          "C:/Windows"))
+               (sys-tar (executable-find
+                         (expand-file-name "System32/tar.exe" sysroot))))
+          (when (lispm-prebuilt--bsdtar-p sys-tar)
+            (cons 'bsdtar sys-tar))))
+      (when-let* ((tar (executable-find "tar"))
+                  ((lispm-prebuilt--bsdtar-p tar)))
+        (cons 'bsdtar tar))
+      (when (eq system-type 'windows-nt)
+        (when-let* ((ps (or (executable-find "pwsh")
+                            (executable-find "powershell"))))
+          (cons 'powershell ps)))))
+
 (defun lispm-prebuilt--unpacker (name)
-  (if (lispm-prebuilt--directory-p name) "tar" "gzip"))
+  "Return the external program needed to unpack NAME, or nil for built-in zlib."
+  (let ((asset (lispm-prebuilt--spec name :asset)))
+    (cond ((string-suffix-p ".zip" asset)
+           (or (cdr (lispm-prebuilt--zip-unpacker)) "unzip"))
+          ((lispm-prebuilt--directory-p name) "tar")
+          ((executable-find "gzip") "gzip")
+          ((lispm-prebuilt--zlib-p name) nil)
+          (t "gzip"))))
 
 (defun lispm-prebuilt-why-not (name)
   "Return why NAME cannot be had, a sentence."
   (let ((version (lispm-prebuilt-source-version name))
-        (noun (lispm-prebuilt--noun name)))
+        (noun (lispm-prebuilt--noun name))
+        (unpacker (lispm-prebuilt--unpacker name)))
     (cond ((not (lispm-prebuilt-target name))
            (format "no %s is published for %s" noun system-configuration))
           ((not version)
@@ -352,8 +414,8 @@ checked for them."
            (format "no %s is pinned for these sources (version %s); set `%s' to `build' to build one"
                    noun version (lispm-prebuilt--spec name :source)))
           ((not (executable-find "curl")) (format "downloading the %s needs curl" noun))
-          ((not (executable-find (lispm-prebuilt--unpacker name)))
-           (format "unpacking the %s needs %s" noun (lispm-prebuilt--unpacker name)))
+          ((and unpacker (not (executable-find unpacker)))
+           (format "unpacking the %s needs %s" noun unpacker))
           (t (format "no %s is there" noun)))))
 
 ;;;; Building, when asked to
@@ -390,9 +452,10 @@ or signal why there is none.  What the command says is in the buffer
   "Return what downloading NAME takes, a plist of :url, :asset, :sha256,
 :file and :directory, or a sentence saying why it cannot be."
   (let ((file (lispm-prebuilt-prebuilt-file name))
-        (sha256 (lispm-prebuilt-pinned-sha256 name)))
+        (sha256 (lispm-prebuilt-pinned-sha256 name))
+        (unpacker (lispm-prebuilt--unpacker name)))
     (if (not (and file sha256 (executable-find "curl")
-                  (executable-find (lispm-prebuilt--unpacker name))))
+                  (or (null unpacker) (executable-find unpacker))))
         (lispm-prebuilt-why-not name)
       (let* ((target (lispm-prebuilt-target name))
              (asset (lispm-prebuilt-asset name target)))
@@ -411,9 +474,37 @@ or signal why there is none.  What the command says is in the buffer
 
 (defun lispm-prebuilt--unpack-command (name archive)
   "Return the command unpacking ARCHIVE, NAME's, in its own directory."
-  (if (lispm-prebuilt--directory-p name)
-      (list "tar" "-xzf" archive "-C" (expand-file-name "unpacked" (file-name-directory archive)))
-    (list "gzip" "-d" "-f" archive)))
+  (let ((unpacked (expand-file-name "unpacked" (file-name-directory archive))))
+    (cond ((string-suffix-p ".zip" archive)
+           (pcase (lispm-prebuilt--zip-unpacker)
+             (`(unzip . ,program)
+              (list program "-q" "-o" archive "-d" unpacked))
+             (`(bsdtar . ,program)
+              (list program "-xf" archive "-C" unpacked))
+             (`(powershell . ,program)
+              (let ((quote-ps (lambda (path)
+                                (concat "'" (replace-regexp-in-string "'" "''" path t t) "'"))))
+                (list program "-NoProfile" "-NonInteractive" "-Command"
+                      (format "Expand-Archive -LiteralPath %s -DestinationPath %s -Force"
+                              (funcall quote-ps archive)
+                              (funcall quote-ps unpacked)))))
+             (_ (error "No ZIP extractor available to unpack %s"
+                       (file-name-nondirectory archive)))))
+          ((lispm-prebuilt--directory-p name)
+           (list "tar" "-xzf" archive "-C" unpacked))
+          (t (list "gzip" "-d" "-f" archive)))))
+
+(defun lispm-prebuilt--gunzip-zlib (archive)
+  "Decompress gzip ARCHIVE in-process with zlib to its sans-extension path."
+  (let ((output (file-name-sans-extension archive)))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert-file-contents-literally archive)
+      (unless (zlib-decompress-region (point-min) (point-max))
+        (error "%s could not be unpacked" (file-name-nondirectory archive)))
+      (let ((coding-system-for-write 'no-conversion))
+        (write-region (point-min) (point-max) output nil 'silent)))
+    output))
 
 (defun lispm-prebuilt--install (name plan archive)
   "Keep what was unpacked from ARCHIVE, NAME's, as PLAN says, and remove
@@ -437,7 +528,7 @@ place, so it is there whole or not at all."
     (dolist (old (directory-files parent t "\\`[^.]"))
       (when (and (file-directory-p old)
                  (not (string= (directory-file-name old) directory)))
-        (delete-directory old t)))
+        (ignore-errors (delete-directory old t))))
     file))
 
 (defun lispm-prebuilt-download (name)
@@ -458,11 +549,13 @@ its file, or signal why there is none."
                                          "--output" archive (plist-get plan :url)))
               (error "Could not download %s" (plist-get plan :url)))
             (lispm-prebuilt--checked name plan archive)
-            (when (lispm-prebuilt--directory-p name)
-              (make-directory (expand-file-name "unpacked" temporary)))
-            (let ((command (lispm-prebuilt--unpack-command name archive)))
-              (unless (eql 0 (apply #'call-process (car command) nil nil nil (cdr command)))
-                (error "%s could not be unpacked" (plist-get plan :asset))))
+            (if (lispm-prebuilt--use-zlib-p name)
+                (lispm-prebuilt--gunzip-zlib archive)
+              (when (lispm-prebuilt--directory-p name)
+                (make-directory (expand-file-name "unpacked" temporary)))
+              (let ((command (lispm-prebuilt--unpack-command name archive)))
+                (unless (eql 0 (apply #'call-process (car command) nil nil nil (cdr command)))
+                  (error "%s could not be unpacked" (plist-get plan :asset)))))
             (prog1 (lispm-prebuilt--install name plan archive)
               (message "Downloading %s…done" title)))
         (delete-directory temporary t)))))
@@ -548,18 +641,22 @@ callbacks waiting for it."
                    (condition-case err
                        (progn
                          (lispm-prebuilt--checked name plan archive)
-                         (when (lispm-prebuilt--directory-p name)
-                           (make-directory (expand-file-name "unpacked" temporary)))
-                         (let ((command (lispm-prebuilt--unpack-command name archive))
-                               (default-directory temporary))
-                           (lispm-prebuilt-run
-                            (car command) (cdr command)
-                            (lambda (exit _said)
-                              (if (not (eql exit 0))
-                                  (done nil (format "%s could not be unpacked" (plist-get plan :asset)))
-                                (condition-case err
-                                    (done (lispm-prebuilt--install name plan archive) nil)
-                                  (error (done nil (error-message-string err)))))))))
+                         (if (lispm-prebuilt--use-zlib-p name)
+                             (progn
+                               (lispm-prebuilt--gunzip-zlib archive)
+                               (done (lispm-prebuilt--install name plan archive) nil))
+                           (when (lispm-prebuilt--directory-p name)
+                             (make-directory (expand-file-name "unpacked" temporary)))
+                           (let ((command (lispm-prebuilt--unpack-command name archive))
+                                 (default-directory temporary))
+                             (lispm-prebuilt-run
+                              (car command) (cdr command)
+                              (lambda (exit _said)
+                                (if (not (eql exit 0))
+                                    (done nil (format "%s could not be unpacked" (plist-get plan :asset)))
+                                  (condition-case err
+                                      (done (lispm-prebuilt--install name plan archive) nil)
+                                    (error (done nil (error-message-string err))))))))))
                      (error (done nil (error-message-string err))))))
                :timeout lispm-prebuilt-timeout)
             (error (done nil (error-message-string err)))))))))
@@ -622,11 +719,11 @@ getting it first, Emacs waiting, when it is not there."
 
 (defun lispm-prebuilt--asset-regexp (name)
   "Return a regexp matching what NAME publishes, the target its group 1."
-  (let ((case-fold-search nil))
-    (replace-regexp-in-string
-     "%e" "\\\\(?:\\\\.dylib\\\\|\\\\.so\\\\)"
-     (replace-regexp-in-string "%t" "\\\\(.+?\\\\)" (regexp-quote (lispm-prebuilt--spec name :asset)) t)
-     t)))
+  (let* ((case-fold-search nil)
+         (rx (regexp-quote (lispm-prebuilt--spec name :asset)))
+         (rx (replace-regexp-in-string "%t" "\\\\(.+?\\\\)" rx t))
+         (rx (replace-regexp-in-string "%e" "\\\\(?:\\\\.dylib\\\\|\\\\.so\\\\|\\\\.dll\\\\)" rx t)))
+    (replace-regexp-in-string "%x" "\\\\(?:\\\\.exe\\\\)?" rx t)))
 
 (defun lispm-prebuilt--fetch-now (url file)
   "Download URL into FILE with curl, Emacs waiting, or signal an error."

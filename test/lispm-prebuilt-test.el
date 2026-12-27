@@ -268,10 +268,18 @@ Return the asset's file."
       (should-not (file-exists-p target))
       (setq heard 'pending)
       (let ((default-directory root))
-        (lispm-prebuilt-run "sh" '("-c" "pwd -P; exit 3") (lambda (exit said) (setq heard (list exit said)))))
+        (if (eq system-type 'windows-nt)
+            (lispm-prebuilt-run "cmd.exe" '("/c" "cd & exit /b 3")
+                                (lambda (exit said) (setq heard (list exit said))))
+          (lispm-prebuilt-run "sh" '("-c" "pwd -P; exit 3")
+                              (lambda (exit said) (setq heard (list exit said))))))
       (with-timeout (10 (error "Never ran"))
         (while (eq heard 'pending) (accept-process-output nil 0.02)))
-      (should (equal heard (list 3 (concat (file-truename (directory-file-name root)) "\n")))))))
+      (if (eq system-type 'windows-nt)
+          (progn
+            (should (eql (car heard) 3))
+            (should (file-equal-p (string-trim (cadr heard)) (directory-file-name root))))
+        (should (equal heard (list 3 (concat (file-truename (directory-file-name root)) "\n"))))))))
 
 (ert-deftest lispm-prebuilt-unpacks-directories ()
   (lispm-prebuilt-test--with (name root
@@ -363,6 +371,191 @@ when `lispm-prebuilt-fetch-function' signals an error synchronously."
       (should-not (gethash 'fake lispm-prebuilt--waiting))
       (dolist (tmp created-temps)
         (should-not (file-exists-p tmp))))))
+
+(ert-deftest lispm-prebuilt-windows-targets-suffix-and-exe ()
+  "Windows targets, .dll suffix, %x executable suffix, and .zip archives work."
+  (lispm-prebuilt-test--with (name root
+                              :targets '("aarch64-apple-darwin"
+                                         "x86_64-unknown-linux-gnu"
+                                         "x86_64-pc-windows-msvc"
+                                         "aarch64-pc-windows-msvc")
+                              :asset "tool-%t%x.gz"
+                              :file "tool-%t%x")
+    (should (file-directory-p root))
+    (should (equal (lispm-prebuilt-target name "x86_64-w64-mingw32") "x86_64-pc-windows-msvc"))
+    (should (equal (lispm-prebuilt-target name "x86_64-pc-windows-msvc") "x86_64-pc-windows-msvc"))
+    (should (equal (lispm-prebuilt-target name "aarch64-w64-mingw32") "aarch64-pc-windows-msvc"))
+    (should (equal (lispm-prebuilt-target name "arm64-pc-windows-msvc") "aarch64-pc-windows-msvc"))
+    (should (equal (lispm-prebuilt-suffix "x86_64-pc-windows-msvc") ".dll"))
+    (should (equal (lispm-prebuilt-suffix "aarch64-pc-windows-msvc") ".dll"))
+    (should (equal (lispm-prebuilt-suffix "aarch64-apple-darwin") ".dylib"))
+    (should (equal (lispm-prebuilt-suffix "x86_64-unknown-linux-gnu") ".so"))
+    (should (equal (lispm-prebuilt--expand "bin/app%x" "x86_64-pc-windows-msvc") "bin/app.exe"))
+    (should (equal (lispm-prebuilt--expand "bin/app%x" "x86_64-unknown-linux-gnu") "bin/app"))
+    (should (equal (lispm-prebuilt-asset name "x86_64-pc-windows-msvc")
+                   "tool-x86_64-pc-windows-msvc.exe.gz"))
+    (should (equal (lispm-prebuilt-asset name "aarch64-apple-darwin")
+                   "tool-aarch64-apple-darwin.gz"))
+    (let ((rx (concat "\\`" (lispm-prebuilt--asset-regexp name) "\\'")))
+      (should (string-match rx "tool-x86_64-pc-windows-msvc.exe.gz"))
+      (should (equal (match-string 1 "tool-x86_64-pc-windows-msvc.exe.gz")
+                     "x86_64-pc-windows-msvc"))
+      (should (string-match rx "tool-aarch64-apple-darwin.gz"))
+      (should (equal (match-string 1 "tool-aarch64-apple-darwin.gz")
+                     "aarch64-apple-darwin")))
+    (lispm-prebuilt-define 'lispm-prebuilt-test-dll
+      :title "dll" :root (expand-file-name "native" root)
+      :sources '("Cargo.toml") :targets '("x86_64-pc-windows-msvc")
+      :url 'lispm-prebuilt-test-url :source 'lispm-prebuilt-test-source
+      :release "v%v" :asset "mod-%t%e.gz" :file "mod-%t%e" :sums "x")
+    (let ((rx (concat "\\`" (lispm-prebuilt--asset-regexp 'lispm-prebuilt-test-dll) "\\'")))
+      (should (string-match rx "mod-x86_64-pc-windows-msvc.dll.gz"))
+      (should (equal (match-string 1 "mod-x86_64-pc-windows-msvc.dll.gz")
+                     "x86_64-pc-windows-msvc")))
+    (lispm-prebuilt-define 'lispm-prebuilt-test-zip
+      :title "zip" :root (expand-file-name "native" root)
+      :sources '("Cargo.toml") :targets '("x86_64-pc-windows-msvc")
+      :url 'lispm-prebuilt-test-url :source 'lispm-prebuilt-test-source
+      :release "v%v" :asset "bundle-%t.zip" :files '("app.exe") :sums "x")
+    (should (lispm-prebuilt--directory-p 'lispm-prebuilt-test-zip))
+    (let ((zip-path (expand-file-name "bundle.zip" root))
+          (unpacked (expand-file-name "unpacked" root)))
+      (cl-letf (((symbol-function 'lispm-prebuilt--zip-unpacker)
+                 (lambda () '(unzip . "/usr/bin/unzip"))))
+        (should (equal (lispm-prebuilt--unpacker 'lispm-prebuilt-test-zip)
+                       "/usr/bin/unzip"))
+        (should (equal (lispm-prebuilt--unpack-command
+                        'lispm-prebuilt-test-zip zip-path)
+                       (list "/usr/bin/unzip" "-q" "-o" zip-path
+                             "-d" unpacked))))
+      (cl-letf (((symbol-function 'lispm-prebuilt--zip-unpacker)
+                 (lambda () '(bsdtar . "C:/Windows/System32/tar.exe"))))
+        (should (equal (lispm-prebuilt--unpacker 'lispm-prebuilt-test-zip)
+                       "C:/Windows/System32/tar.exe"))
+        (should (equal (lispm-prebuilt--unpack-command
+                        'lispm-prebuilt-test-zip zip-path)
+                       (list "C:/Windows/System32/tar.exe" "-xf" zip-path
+                             "-C" unpacked))))
+      (cl-letf (((symbol-function 'lispm-prebuilt--zip-unpacker)
+                 (lambda () '(powershell . "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"))))
+        (let* ((quoted-zip (expand-file-name "it's/bundle.zip" root))
+               (cmd (lispm-prebuilt--unpack-command
+                     'lispm-prebuilt-test-zip quoted-zip)))
+          (should (equal (cl-subseq cmd 0 4)
+                         '("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+                           "-NoProfile" "-NonInteractive" "-Command")))
+          (should (string-match-p "Expand-Archive -LiteralPath '.*it''s/bundle\\.zip'" (nth 4 cmd)))))
+      ;; GNU tar must not be accepted as a ZIP unpacker.
+      (let ((system-type 'gnu/linux))
+        (cl-letf (((symbol-function 'executable-find)
+                   (lambda (cmd &optional _remote)
+                     (when (equal cmd "tar") "/usr/bin/tar")))
+                  ((symbol-function 'lispm-prebuilt--bsdtar-p)
+                   (lambda (_prog) nil)))
+          (should-not (lispm-prebuilt--zip-unpacker))
+          (should (equal (lispm-prebuilt--unpacker 'lispm-prebuilt-test-zip) "unzip"))
+          (should-error (lispm-prebuilt--unpack-command
+                         'lispm-prebuilt-test-zip zip-path))))
+      ;; On Windows without unzip, prefer System32 tar.exe (bsdtar), else powershell.
+      (let ((system-type 'windows-nt)
+            (process-environment (cons "SystemRoot=C:/Windows" process-environment)))
+        (cl-letf (((symbol-function 'executable-find)
+                   (lambda (cmd &optional _remote)
+                     (when (string-suffix-p "System32/tar.exe" cmd) cmd)))
+                  ((symbol-function 'lispm-prebuilt--bsdtar-p)
+                   (lambda (prog) (and prog (string-suffix-p "System32/tar.exe" prog)))))
+          (should (eq (car (lispm-prebuilt--zip-unpacker)) 'bsdtar)))
+        (cl-letf (((symbol-function 'executable-find)
+                   (lambda (cmd &optional _remote)
+                     (when (equal cmd "powershell") "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")))
+                  ((symbol-function 'lispm-prebuilt--bsdtar-p)
+                   (lambda (_prog) nil)))
+          (should (equal (lispm-prebuilt--zip-unpacker)
+                         '(powershell . "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"))))))))
+
+(ert-deftest lispm-prebuilt-prefers-gzip-when-available ()
+  "Prefer external `gzip' over in-process zlib so async and multi-member .gz work."
+  (lispm-prebuilt-test--with (name root
+                              :targets '("aarch64-apple-darwin"
+                                         "x86_64-apple-darwin"
+                                         "x86_64-unknown-linux-gnu"
+                                         "aarch64-unknown-linux-gnu"
+                                         "x86_64-pc-windows-msvc"
+                                         "aarch64-pc-windows-msvc"))
+    (skip-unless (and (lispm-prebuilt-target name)
+                      (executable-find "curl")
+                      (executable-find "gzip")))
+    ;; Two concatenated gzip members of "hello-zlib" -> "hello-zlibhello-zlib".
+    (let* ((member (base64-decode-string "H4sIAAAAAAAAA8tIzcnJ163KyUwCAGCPI24KAAAA"))
+           (multi (concat member member))
+           (version (lispm-prebuilt-source-version name))
+           (target (lispm-prebuilt-target name))
+           (release (expand-file-name (format "releases/module-%s/" version) root))
+           (asset (expand-file-name (lispm-prebuilt-asset name target) release)))
+      (make-directory release t)
+      (let ((coding-system-for-write 'no-conversion))
+        (write-region multi nil asset nil 'silent))
+      (lispm-prebuilt-test--write
+       (lispm-prebuilt--spec name :sums)
+       (format "%S" `(:version ,version :modules ((,target . ,(lispm-prebuilt-sha256 asset))))))
+      (should-not (lispm-prebuilt--use-zlib-p name))
+      (should (equal (lispm-prebuilt--unpacker name) "gzip"))
+      (pcase-let ((`(,file ,why) (lispm-prebuilt-test--get name)))
+        (should-not why)
+        (should (equal file (lispm-prebuilt-prebuilt-file name)))
+        (should (equal (with-temp-buffer
+                         (insert-file-contents file)
+                         (buffer-string))
+                       "hello-zlibhello-zlib"))))))
+
+(ert-deftest lispm-prebuilt-unpacks-gz-with-zlib-without-gzip ()
+  "Single-file .gz archives decompress in-process with zlib when gzip is absent."
+  (skip-unless (and (fboundp 'zlib-available-p) (zlib-available-p)))
+  (lispm-prebuilt-test--with (name root
+                              :targets '("aarch64-apple-darwin"
+                                         "x86_64-apple-darwin"
+                                         "x86_64-unknown-linux-gnu"
+                                         "aarch64-unknown-linux-gnu"
+                                         "x86_64-pc-windows-msvc"
+                                         "aarch64-pc-windows-msvc"))
+    (skip-unless (and (lispm-prebuilt-target name) (executable-find "curl")))
+    ;; Embedded single-member gzip fixture of "hello-zlib" (no external gzip needed).
+    (let* ((gz-bytes (base64-decode-string "H4sIAAAAAAAAA8tIzcnJ163KyUwCAGCPI24KAAAA"))
+           (version (lispm-prebuilt-source-version name))
+           (target (lispm-prebuilt-target name))
+           (release (expand-file-name (format "releases/module-%s/" version) root))
+           (asset (expand-file-name (lispm-prebuilt-asset name target) release)))
+      (make-directory release t)
+      (let ((coding-system-for-write 'no-conversion))
+        (write-region gz-bytes nil asset nil 'silent))
+      (lispm-prebuilt-test--write
+       (lispm-prebuilt--spec name :sums)
+       (format "%S" `(:version ,version :modules ((,target . ,(lispm-prebuilt-sha256 asset))))))
+      (let ((orig-find (symbol-function 'executable-find)))
+        (cl-letf (((symbol-function 'executable-find)
+                   (lambda (command &optional remote)
+                     (unless (equal command "gzip")
+                       (funcall orig-find command remote)))))
+          (should (lispm-prebuilt--zlib-p name))
+          (should (lispm-prebuilt--use-zlib-p name))
+          (should-not (lispm-prebuilt--unpacker name))
+          (should (listp (lispm-prebuilt--plan name)))
+          ;; Synchronous download path.
+          (let ((file (lispm-prebuilt-download name)))
+            (should (equal file (lispm-prebuilt-prebuilt-file name)))
+            (should (equal (with-temp-buffer
+                             (insert-file-contents file)
+                             (buffer-string))
+                           "hello-zlib")))
+          ;; Background download path.
+          (delete-directory (expand-file-name "native/prebuilt" root) t)
+          (pcase-let ((`(,file ,why) (lispm-prebuilt-test--get name)))
+            (should-not why)
+            (should (equal file (lispm-prebuilt-prebuilt-file name)))
+            (should (equal (with-temp-buffer
+                             (insert-file-contents file)
+                             (buffer-string))
+                           "hello-zlib"))))))))
 
 (provide 'lispm-prebuilt-test)
 ;;; lispm-prebuilt-test.el ends here

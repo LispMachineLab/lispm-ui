@@ -162,11 +162,24 @@ It needs an action, a submenu or a value to return; an item without
 (defun lispm-ui-menu--super-key-p ()
   "Return non-nil when a key of the keyboard is Super.
 On macOS LispM makes Command Meta, which leaves Super to no key, unless
-a modifier is made Super; a text terminal sends no Super."
-  (or (and (not (lispm-ui-tty-p)) (not (eq window-system 'ns)))
-      (seq-some (lambda (variable) (and (boundp variable) (eq (symbol-value variable) 'super)))
-                '(ns-command-modifier ns-right-command-modifier ns-alternate-modifier
-                                      ns-right-alternate-modifier ns-control-modifier ns-function-modifier))))
+a modifier is made Super; on Windows, Super requires a Windows or Apps
+key mapped to `super' without being passed to the system; a text
+terminal sends no Super."
+  (cond
+   ((lispm-ui-tty-p) nil)
+   ((eq window-system 'ns)
+    (seq-some (lambda (variable) (and (boundp variable) (eq (symbol-value variable) 'super)))
+              '(ns-command-modifier ns-right-command-modifier ns-alternate-modifier
+                ns-right-alternate-modifier ns-control-modifier ns-function-modifier)))
+   ((eq window-system 'w32)
+    (seq-some (pcase-lambda (`(,modifier . ,pass))
+                (and (boundp modifier)
+                     (eq (symbol-value modifier) 'super)
+                     (not (and (boundp pass) (symbol-value pass)))))
+              '((w32-lwindow-modifier . w32-pass-lwindow-to-system)
+                (w32-rwindow-modifier . w32-pass-rwindow-to-system)
+                (w32-apps-modifier . w32-pass-apps-to-system))))
+   (t t)))
 
 (defconst lispm-ui-menu-typed-keys '(return tab escape backspace delete)
   "The keys besides characters that a menu shows beside its items.

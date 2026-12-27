@@ -351,11 +351,51 @@ checked for them."
        (fboundp 'zlib-available-p)
        (zlib-available-p)))
 
+(defun lispm-prebuilt--use-zlib-p (name)
+  "Return non-nil when NAME should unpack in-process with zlib.
+Prefer external `gzip' whenever available so background extraction
+stays asynchronous and multi-member gzip streams work identically."
+  (and (lispm-prebuilt--zlib-p name)
+       (not (executable-find "gzip"))))
+
+(defun lispm-prebuilt--bsdtar-p (program)
+  "Return non-nil when PROGRAM is a bsdtar executable capable of reading ZIP."
+  (and program
+       (with-temp-buffer
+         (and (eql 0 (ignore-errors (call-process program nil t nil "--version")))
+              (string-match-p "bsdtar" (buffer-string))))))
+
+(defun lispm-prebuilt--zip-unpacker ()
+  "Return `(KIND . PROGRAM)' for a ZIP-capable extractor, or nil.
+KIND is `unzip', `bsdtar', or `powershell'.  Never selects GNU tar."
+  (or (when-let* ((unzip (executable-find "unzip")))
+        (cons 'unzip unzip))
+      (when (eq system-type 'windows-nt)
+        (let* ((env-root (getenv "SystemRoot"))
+               (sysroot (if (and env-root (not (string-empty-p env-root)))
+                            env-root
+                          "C:/Windows"))
+               (sys-tar (executable-find
+                         (expand-file-name "System32/tar.exe" sysroot))))
+          (when (lispm-prebuilt--bsdtar-p sys-tar)
+            (cons 'bsdtar sys-tar))))
+      (when-let* ((tar (executable-find "tar"))
+                  ((lispm-prebuilt--bsdtar-p tar)))
+        (cons 'bsdtar tar))
+      (when (eq system-type 'windows-nt)
+        (when-let* ((ps (or (executable-find "pwsh")
+                            (executable-find "powershell"))))
+          (cons 'powershell ps)))))
+
 (defun lispm-prebuilt--unpacker (name)
   "Return the external program needed to unpack NAME, or nil for built-in zlib."
-  (cond ((lispm-prebuilt--directory-p name) "tar")
-        ((lispm-prebuilt--zlib-p name) nil)
-        (t "gzip")))
+  (let ((asset (lispm-prebuilt--spec name :asset)))
+    (cond ((string-suffix-p ".zip" asset)
+           (or (cdr (lispm-prebuilt--zip-unpacker)) "unzip"))
+          ((lispm-prebuilt--directory-p name) "tar")
+          ((executable-find "gzip") "gzip")
+          ((lispm-prebuilt--zlib-p name) nil)
+          (t "gzip"))))
 
 (defun lispm-prebuilt-why-not (name)
   "Return why NAME cannot be had, a sentence."
@@ -434,13 +474,25 @@ or signal why there is none.  What the command says is in the buffer
 
 (defun lispm-prebuilt--unpack-command (name archive)
   "Return the command unpacking ARCHIVE, NAME's, in its own directory."
-  (cond ((string-suffix-p ".zip" archive)
-         (list "tar" "-xf" archive "-C"
-               (expand-file-name "unpacked" (file-name-directory archive))))
-        ((lispm-prebuilt--directory-p name)
-         (list "tar" "-xzf" archive "-C"
-               (expand-file-name "unpacked" (file-name-directory archive))))
-        (t (list "gzip" "-d" "-f" archive))))
+  (let ((unpacked (expand-file-name "unpacked" (file-name-directory archive))))
+    (cond ((string-suffix-p ".zip" archive)
+           (pcase (lispm-prebuilt--zip-unpacker)
+             (`(unzip . ,program)
+              (list program "-q" "-o" archive "-d" unpacked))
+             (`(bsdtar . ,program)
+              (list program "-xf" archive "-C" unpacked))
+             (`(powershell . ,program)
+              (let ((quote-ps (lambda (path)
+                                (concat "'" (replace-regexp-in-string "'" "''" path t t) "'"))))
+                (list program "-NoProfile" "-NonInteractive" "-Command"
+                      (format "Expand-Archive -LiteralPath %s -DestinationPath %s -Force"
+                              (funcall quote-ps archive)
+                              (funcall quote-ps unpacked)))))
+             (_ (error "No ZIP extractor available to unpack %s"
+                       (file-name-nondirectory archive)))))
+          ((lispm-prebuilt--directory-p name)
+           (list "tar" "-xzf" archive "-C" unpacked))
+          (t (list "gzip" "-d" "-f" archive)))))
 
 (defun lispm-prebuilt--gunzip-zlib (archive)
   "Decompress gzip ARCHIVE in-process with zlib to its sans-extension path."
@@ -497,7 +549,7 @@ its file, or signal why there is none."
                                          "--output" archive (plist-get plan :url)))
               (error "Could not download %s" (plist-get plan :url)))
             (lispm-prebuilt--checked name plan archive)
-            (if (lispm-prebuilt--zlib-p name)
+            (if (lispm-prebuilt--use-zlib-p name)
                 (lispm-prebuilt--gunzip-zlib archive)
               (when (lispm-prebuilt--directory-p name)
                 (make-directory (expand-file-name "unpacked" temporary)))
@@ -589,7 +641,7 @@ callbacks waiting for it."
                    (condition-case err
                        (progn
                          (lispm-prebuilt--checked name plan archive)
-                         (if (lispm-prebuilt--zlib-p name)
+                         (if (lispm-prebuilt--use-zlib-p name)
                              (progn
                                (lispm-prebuilt--gunzip-zlib archive)
                                (done (lispm-prebuilt--install name plan archive) nil))

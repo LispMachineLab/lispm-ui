@@ -364,5 +364,77 @@ when `lispm-prebuilt-fetch-function' signals an error synchronously."
       (dolist (tmp created-temps)
         (should-not (file-exists-p tmp))))))
 
+(ert-deftest lispm-prebuilt-windows-targets-suffix-and-exe ()
+  "Windows targets, .dll suffix, %x executable suffix, and .zip archives work."
+  (lispm-prebuilt-test--with (name root
+                              :targets '("aarch64-apple-darwin"
+                                         "x86_64-unknown-linux-gnu"
+                                         "x86_64-pc-windows-msvc"
+                                         "aarch64-pc-windows-msvc")
+                              :asset "tool-%t%x.gz"
+                              :file "tool-%t%x")
+    (should (file-directory-p root))
+    (should (equal (lispm-prebuilt-target name "x86_64-w64-mingw32") "x86_64-pc-windows-msvc"))
+    (should (equal (lispm-prebuilt-target name "x86_64-pc-windows-msvc") "x86_64-pc-windows-msvc"))
+    (should (equal (lispm-prebuilt-target name "aarch64-w64-mingw32") "aarch64-pc-windows-msvc"))
+    (should (equal (lispm-prebuilt-target name "arm64-pc-windows-msvc") "aarch64-pc-windows-msvc"))
+    (should (equal (lispm-prebuilt-suffix "x86_64-pc-windows-msvc") ".dll"))
+    (should (equal (lispm-prebuilt-suffix "aarch64-pc-windows-msvc") ".dll"))
+    (should (equal (lispm-prebuilt-suffix "aarch64-apple-darwin") ".dylib"))
+    (should (equal (lispm-prebuilt-suffix "x86_64-unknown-linux-gnu") ".so"))
+    (should (equal (lispm-prebuilt--expand "bin/app%x" "x86_64-pc-windows-msvc") "bin/app.exe"))
+    (should (equal (lispm-prebuilt--expand "bin/app%x" "x86_64-unknown-linux-gnu") "bin/app"))
+    (should (equal (lispm-prebuilt-asset name "x86_64-pc-windows-msvc")
+                   "tool-x86_64-pc-windows-msvc.exe.gz"))
+    (should (equal (lispm-prebuilt-asset name "aarch64-apple-darwin")
+                   "tool-aarch64-apple-darwin.gz"))
+    (let ((rx (concat "\\`" (lispm-prebuilt--asset-regexp name) "\\'")))
+      (should (string-match rx "tool-x86_64-pc-windows-msvc.exe.gz"))
+      (should (equal (match-string 1 "tool-x86_64-pc-windows-msvc.exe.gz")
+                     "x86_64-pc-windows-msvc"))
+      (should (string-match rx "tool-aarch64-apple-darwin.gz"))
+      (should (equal (match-string 1 "tool-aarch64-apple-darwin.gz")
+                     "aarch64-apple-darwin")))
+    (lispm-prebuilt-define 'lispm-prebuilt-test-dll
+      :title "dll" :root (expand-file-name "native" root)
+      :sources '("Cargo.toml") :targets '("x86_64-pc-windows-msvc")
+      :url 'lispm-prebuilt-test-url :source 'lispm-prebuilt-test-source
+      :release "v%v" :asset "mod-%t%e.gz" :file "mod-%t%e" :sums "x")
+    (let ((rx (concat "\\`" (lispm-prebuilt--asset-regexp 'lispm-prebuilt-test-dll) "\\'")))
+      (should (string-match rx "mod-x86_64-pc-windows-msvc.dll.gz"))
+      (should (equal (match-string 1 "mod-x86_64-pc-windows-msvc.dll.gz")
+                     "x86_64-pc-windows-msvc")))
+    (lispm-prebuilt-define 'lispm-prebuilt-test-zip
+      :title "zip" :root (expand-file-name "native" root)
+      :sources '("Cargo.toml") :targets '("x86_64-pc-windows-msvc")
+      :url 'lispm-prebuilt-test-url :source 'lispm-prebuilt-test-source
+      :release "v%v" :asset "bundle-%t.zip" :files '("app.exe") :sums "x")
+    (should (lispm-prebuilt--directory-p 'lispm-prebuilt-test-zip))
+    (should (equal (cl-subseq (lispm-prebuilt--unpack-command
+                               'lispm-prebuilt-test-zip "/tmp/bundle.zip")
+                              0 3)
+                   '("tar" "-xf" "/tmp/bundle.zip")))))
+
+(ert-deftest lispm-prebuilt-unpacks-gz-with-zlib-without-gzip ()
+  "Single-file .gz archives decompress in-process with zlib when gzip is absent."
+  (skip-unless (and (fboundp 'zlib-available-p) (zlib-available-p)))
+  (lispm-prebuilt-test--with (name root)
+    (skip-unless (and (lispm-prebuilt-target name) (executable-find "curl") (executable-find "gzip")))
+    (lispm-prebuilt-test--publish name root "zlib-unpacked-payload")
+    (let ((orig-find (symbol-function 'executable-find)))
+      (cl-letf (((symbol-function 'executable-find)
+                 (lambda (command &optional remote)
+                   (unless (equal command "gzip")
+                     (funcall orig-find command remote)))))
+        (should (lispm-prebuilt--zlib-p name))
+        (should-not (lispm-prebuilt--unpacker name))
+        (should (listp (lispm-prebuilt--plan name)))
+        (let ((file (lispm-prebuilt-download name)))
+          (should (equal file (lispm-prebuilt-prebuilt-file name)))
+          (should (equal (with-temp-buffer
+                           (insert-file-contents file)
+                           (buffer-string))
+                         "zlib-unpacked-payload")))))))
+
 (provide 'lispm-prebuilt-test)
 ;;; lispm-prebuilt-test.el ends here

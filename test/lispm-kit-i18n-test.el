@@ -260,5 +260,20 @@ spelling."
           (should (equal (lispm-kit-i18n-problems 'lispm-kit-i18n-test messages '(nameless))
                          '((en-GB nameless) (ja nameless) (zh-Hans nameless) (zh-Hant nameless)))))))))
 
+(ert-deftest lispm-kit-i18n-test-windows-system-languages ()
+  "On Windows without POSIX env vars, fall back to Emacs locale variables."
+  (let ((system-type 'windows-nt))
+    (cl-letf (((symbol-function 'getenv) (lambda (&rest _) nil)))
+      (let ((system-messages-locale "ja_JP")
+            (system-time-locale "en_US")
+            (current-language-environment "English"))
+        (should (equal (lispm-kit-i18n--read-system-languages)
+                       '("ja_JP" "en_US" "en-US"))))
+      (let ((system-messages-locale nil)
+            (system-time-locale nil)
+            (current-language-environment "Chinese-BIG5"))
+        (should (equal (lispm-kit-i18n--read-system-languages)
+                       '("zh-Hant")))))))
+
 (provide 'lispm-kit-i18n-test)
 ;;; lispm-kit-i18n-test.el ends here

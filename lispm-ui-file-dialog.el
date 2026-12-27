@@ -226,12 +226,15 @@ the last: letters typed within a second of each other make one name."
 (defun lispm-ui-file-dialog--places ()
   "Return the usual places, which the Shortcuts button pops up: (NAME . FOLDER)
 for each that is there."
-  (seq-filter (lambda (place) (file-directory-p (cdr place)))
-              (list (cons (lispm-ui-tr "Desktop") "~/Desktop/")
-                    (cons (lispm-ui-tr "Home") "~/")
-                    (cons (lispm-ui-tr "Documents") "~/Documents/")
-                    (cons (lispm-ui-tr "Downloads") "~/Downloads/")
-                    (cons (lispm-ui-tr "Pictures") "~/Pictures/"))))
+  (let ((home (file-name-as-directory
+               (or (and (eq system-type 'windows-nt) (getenv "USERPROFILE"))
+                   "~"))))
+    (seq-filter (lambda (place) (file-directory-p (cdr place)))
+                (list (cons (lispm-ui-tr "Desktop") (concat home "Desktop/"))
+                      (cons (lispm-ui-tr "Home") home)
+                      (cons (lispm-ui-tr "Documents") (concat home "Documents/"))
+                      (cons (lispm-ui-tr "Downloads") (concat home "Downloads/"))
+                      (cons (lispm-ui-tr "Pictures") (concat home "Pictures/"))))))
 
 (defun lispm-ui-file-dialog--recent (dialog)
   "Return the files chosen lately that DIALOG may choose, the last first."

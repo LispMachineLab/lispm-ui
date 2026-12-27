@@ -4475,5 +4475,49 @@ selected so Return chooses that folder itself, and Shortcuts offers Go to Folder
                                    (equal (plist-get it :key) "/")))
                             items)))))))
 
+(ert-deftest lispm-ui-test-file-dialog-windows-places ()
+  "On Windows, `lispm-ui-file-dialog--places' resolves folders under USERPROFILE."
+  (let ((profile (make-temp-file "lispm-ui-win-profile-" t)))
+    (unwind-protect
+        (progn
+          (dolist (sub '("Desktop" "Documents" "Downloads" "Pictures"))
+            (make-directory (expand-file-name sub profile) t))
+          (let* ((system-type 'windows-nt)
+                 (process-environment (cons (concat "USERPROFILE=" profile)
+                                            process-environment))
+                 (places (lispm-ui-file-dialog--places))
+                 (dirs (mapcar #'cdr places))
+                 (root (file-name-as-directory profile)))
+            (should (member root dirs))
+            (should (member (concat root "Desktop/") dirs))
+            (should (member (concat root "Documents/") dirs))
+            (should (member (concat root "Downloads/") dirs))
+            (should (member (concat root "Pictures/") dirs))))
+      (delete-directory profile t))))
+
+(ert-deftest lispm-ui-test-menu-super-key-w32 ()
+  "On `w32', `lispm-ui-menu--super-key-p' requires a Windows/Apps key mapped to Super."
+  (let ((window-system 'w32))
+    (cl-progv '(w32-lwindow-modifier w32-pass-lwindow-to-system
+                w32-rwindow-modifier w32-pass-rwindow-to-system
+                w32-apps-modifier w32-pass-apps-to-system)
+        '(nil t nil t nil t)
+      (should-not (lispm-ui-menu--super-key-p)))
+    (cl-progv '(w32-lwindow-modifier w32-pass-lwindow-to-system
+                w32-rwindow-modifier w32-pass-rwindow-to-system
+                w32-apps-modifier w32-pass-apps-to-system)
+        '(super t nil t nil t)
+      (should-not (lispm-ui-menu--super-key-p)))
+    (cl-progv '(w32-lwindow-modifier w32-pass-lwindow-to-system
+                w32-rwindow-modifier w32-pass-rwindow-to-system
+                w32-apps-modifier w32-pass-apps-to-system)
+        '(super nil nil t nil t)
+      (should (lispm-ui-menu--super-key-p)))
+    (cl-progv '(w32-lwindow-modifier w32-pass-lwindow-to-system
+                w32-rwindow-modifier w32-pass-rwindow-to-system
+                w32-apps-modifier w32-pass-apps-to-system)
+        '(nil t nil t super nil)
+      (should (lispm-ui-menu--super-key-p)))))
+
 (provide 'lispm-ui-test)
 ;;; lispm-ui-test.el ends here

@@ -182,10 +182,25 @@ has changed."
   "The computer's language once found: (LANGUAGES . LANGUAGE), LANGUAGE
 the one LispM speaks of the preferred LANGUAGES it was found among.")
 
+(defun lispm-kit-i18n--language-env-tag (env)
+  "Return a BCP-47 language tag for Emacs language environment ENV, or nil."
+  (when (stringp env)
+    (let ((name (downcase env)))
+      (cond ((string-prefix-p "japanese" name) "ja")
+            ((or (string-match-p "big5\\|cns\\|euc-tw\\|traditional" name)
+                 (string-match-p "\\`chinese-.*tw\\'" name))
+             "zh-Hant")
+            ((string-prefix-p "chinese" name) "zh-Hans")
+            ((string-prefix-p "french" name) "fr")
+            ((string-prefix-p "german" name) "de")
+            ((string-prefix-p "english" name) "en-US")))))
+
 (defun lispm-kit-i18n--read-system-languages ()
   "Return the computer's preferred languages, most preferred first, as
 language tags or locale names: macOS's AppleLanguages, else the
-LANGUAGE, LC_ALL, LC_MESSAGES and LANG variables."
+LANGUAGE, LC_ALL, LC_MESSAGES and LANG variables, else on Windows
+`system-messages-locale', `system-time-locale' and
+`current-language-environment'."
   (or (when (eq system-type 'darwin)
         (with-temp-buffer
           (when (eq 0 (ignore-errors (call-process "defaults" nil t nil
@@ -198,7 +213,20 @@ LANGUAGE, LC_ALL, LC_MESSAGES and LANG variables."
       (seq-mapcat (lambda (variable)
                     (when-let* ((value (getenv variable)))
                       (split-string value ":" t)))
-                  '("LANGUAGE" "LC_ALL" "LC_MESSAGES" "LANG"))))
+                  '("LANGUAGE" "LC_ALL" "LC_MESSAGES" "LANG"))
+      (when (eq system-type 'windows-nt)
+        (delq nil
+              (list (and (boundp 'system-messages-locale)
+                         (stringp system-messages-locale)
+                         (not (string-empty-p system-messages-locale))
+                         system-messages-locale)
+                    (and (boundp 'system-time-locale)
+                         (stringp system-time-locale)
+                         (not (string-empty-p system-time-locale))
+                         system-time-locale)
+                    (and (boundp 'current-language-environment)
+                         (lispm-kit-i18n--language-env-tag
+                          current-language-environment)))))))
 
 (defun lispm-kit-i18n-language-of (tag)
   "Return the language of `lispm-kit-languages' TAG asks for, or nil.

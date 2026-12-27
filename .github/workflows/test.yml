@@ -23,3 +23,36 @@ jobs:
           version: ${{ matrix.emacs }}
       - name: Test
         run: make test compile
+
+  windows:
+    name: Windows Emacs 30.1
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jcs090218/setup-emacs-windows@master
+        with:
+          version: '30.1'
+      - name: Byte-compile
+        shell: bash
+        run: |
+          emacs -Q --batch -L . --eval '(setq byte-compile-error-on-warn t)' \
+            -f batch-byte-compile *.el examples/*.el
+          rm -f *.elc examples/*.elc
+      - name: Test
+        shell: bash
+        run: |
+          emacs -Q --batch -L . \
+            -l test/lispm-kit-test.el \
+            -l test/lispm-kit-i18n-test.el \
+            -l test/lispm-prebuilt-test.el \
+            -l test/lispm-ui-test.el \
+            -l test/lispm-ui-stage-test.el \
+            -l test/lispm-ui-scene-test.el \
+            -l test/lispm-ui-phase1-test.el \
+            -l test/lispm-ui-phase2-test.el \
+            -l test/lispm-ui-phase3-test.el \
+            -l test/lispm-ui-annotate-test.el \
+            -l test/lispm-llm-provider-test.el \
+            -l test/lispm-ui-look-skins-test.el \
+            -l test/lispm-ui-examples-test.el \
+            -f ert-run-tests-batch-and-exit

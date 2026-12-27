@@ -268,10 +268,18 @@ Return the asset's file."
       (should-not (file-exists-p target))
       (setq heard 'pending)
       (let ((default-directory root))
-        (lispm-prebuilt-run "sh" '("-c" "pwd -P; exit 3") (lambda (exit said) (setq heard (list exit said)))))
+        (if (eq system-type 'windows-nt)
+            (lispm-prebuilt-run "cmd.exe" '("/c" "cd & exit /b 3")
+                                (lambda (exit said) (setq heard (list exit said))))
+          (lispm-prebuilt-run "sh" '("-c" "pwd -P; exit 3")
+                              (lambda (exit said) (setq heard (list exit said))))))
       (with-timeout (10 (error "Never ran"))
         (while (eq heard 'pending) (accept-process-output nil 0.02)))
-      (should (equal heard (list 3 (concat (file-truename (directory-file-name root)) "\n")))))))
+      (if (eq system-type 'windows-nt)
+          (progn
+            (should (eql (car heard) 3))
+            (should (file-equal-p (string-trim (cadr heard)) (directory-file-name root))))
+        (should (equal heard (list 3 (concat (file-truename (directory-file-name root)) "\n"))))))))
 
 (ert-deftest lispm-prebuilt-unpacks-directories ()
   (lispm-prebuilt-test--with (name root

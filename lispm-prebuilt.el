@@ -84,6 +84,7 @@
 (require 'subr-x)
 
 (declare-function lispm-exec "lispm-exec" (program args callback &rest keys))
+(declare-function zlib-decompress-region "decompress.c" (start end &optional allow-partial))
 
 (defgroup lispm-prebuilt nil
   "Native code of LispM's packages, downloaded and checked."

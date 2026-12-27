@@ -4369,7 +4369,7 @@ go-to-path input."
         ;; `/' prompts for path via `read-file-name' and navigates cleanly:
         (cl-letf (((symbol-function 'read-file-name)
                    (lambda (_prompt dir &rest _)
-                     (should (equal dir "/"))
+                     (should (equal dir (expand-file-name "/")))
                      cover)))
           (let ((unread-command-events '(?/ return)))
             (should (equal (lispm-ui-file-dialog :directory folder :predicate picture-p)
@@ -4456,7 +4456,7 @@ selected so Return chooses that folder itself, and Shortcuts offers Go to Folder
         ;; `/' jumps to `sub' (which itself contains `nested') and Return chooses `sub' itself.
         (cl-letf (((symbol-function 'read-file-name)
                    (lambda (_prompt dir &rest _)
-                     (should (equal dir "/"))
+                     (should (equal dir (expand-file-name "/")))
                      sub)))
           (let ((unread-command-events '(?/ return)))
             (should (equal (lispm-ui-file-dialog :directory folder :predicate #'file-directory-p)

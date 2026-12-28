@@ -329,7 +329,7 @@ existed but could not be read or migrated."
              (not (lispm-kit-app-instance-closed app))
              (functionp updater))
     (let* ((prev (lispm-kit-app-state app))
-           (next (funcall updater (lispm-ui-store--deep-copy prev)))
+           (next (funcall updater (lispm-ui-store--copy-plist prev)))
            (store (lispm-kit-app-instance-store app)))
       (when (listp next)
         (setf (lispm-kit-app-instance-dirty app) t)

@@ -289,19 +289,58 @@ event once INTERVAL elapses.  CLOCK defaults to `float-time'."
   (disposed nil :type boolean))
 
 (defun lispm-ui-store--deep-copy (value)
-  "Return a deep copy of VALUE detaching conses, vectors, and mutable strings."
+  "Return a deep copy of VALUE detaching mutable containers and strings.
+Copies conses (iteratively along list spines), vectors, strings, records,
+and hash tables."
   (cond
    ((stringp value) (copy-sequence value))
    ((consp value)
-    (cons (lispm-ui-store--deep-copy (car value))
-          (lispm-ui-store--deep-copy (cdr value))))
+    (let* ((head (cons (lispm-ui-store--deep-copy (car value)) nil))
+           (tail head)
+           (cur (cdr value)))
+      (while (consp cur)
+        (let ((cell (cons (lispm-ui-store--deep-copy (car cur)) nil)))
+          (setcdr tail cell)
+          (setq tail cell
+                cur (cdr cur))))
+      (when cur
+        (setcdr tail (lispm-ui-store--deep-copy cur)))
+      head))
    ((vectorp value)
     (let* ((len (length value))
            (out (make-vector len nil)))
       (dotimes (i len)
         (aset out i (lispm-ui-store--deep-copy (aref value i))))
       out))
+   ((recordp value)
+    (let* ((len (length value))
+           (out (make-record (aref value 0) (1- len) nil)))
+      (cl-loop for i from 1 below len
+               do (aset out i (lispm-ui-store--deep-copy (aref value i))))
+      out))
+   ((hash-table-p value)
+    (let ((out (make-hash-table :test (hash-table-test value)
+                                :size (max 1 (hash-table-count value)))))
+      (maphash (lambda (k v)
+                 (puthash (lispm-ui-store--deep-copy k)
+                          (lispm-ui-store--deep-copy v)
+                          out))
+               value)
+      out))
    (t value)))
+
+(defun lispm-ui-store--copy-plist (plist)
+  "Return a fresh copy of PLIST preserving top-level key identity (`eq').
+Only values are deep-copied via `lispm-ui-store--deep-copy'."
+  (let ((out nil)
+        (cur plist))
+    (while (consp cur)
+      (let ((k (car cur))
+            (v (cadr cur)))
+        (push k out)
+        (push (lispm-ui-store--deep-copy v) out)
+        (setq cur (cddr cur))))
+    (nreverse out)))
 
 (defun lispm-ui-store (initial-plist &optional test)
   "Create a reactive store seeded from INITIAL-PLIST.
@@ -313,7 +352,7 @@ Each key holds an independent `lispm-ui-signal' compared with TEST
          (store (lispm-ui-store--create
                  :slices table
                  :present present
-                 :initial (lispm-ui-store--deep-copy initial-plist)
+                 :initial (lispm-ui-store--copy-plist initial-plist)
                  :test cmp)))
     (cl-loop for (k v) on initial-plist by #'cddr
              do (puthash k (lispm-ui-signal v cmp) table)
@@ -371,8 +410,7 @@ single key passes through its value and multiple keys pass a list."
 (defun lispm-ui-store--key-persisted-p (store key sig)
   "Return non-nil when KEY with signal SIG is explicitly present in STORE."
   (or (gethash key (lispm-ui-store-present store))
-      (lispm-ui-signal-written sig)
-      (> (lispm-ui-signal-version sig) 0)))
+      (lispm-ui-signal-written sig)))
 
 (defun lispm-ui-store-snapshot (store)
   "Return a fresh plist snapshot of all explicitly present slices in STORE."
@@ -398,7 +436,7 @@ Excludes nil slices created solely by read-only lookups."
 
 (defun lispm-ui-store-reset (store &optional snapshot)
   "Reset STORE slices to SNAPSHOT (or original initial values) in one batch."
-  (let ((target (lispm-ui-store--deep-copy (or snapshot (lispm-ui-store-initial store))))
+  (let ((target (lispm-ui-store--copy-plist (or snapshot (lispm-ui-store-initial store))))
         (initial (lispm-ui-store-initial store))
         (present (lispm-ui-store-present store)))
     (clrhash present)

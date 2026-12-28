@@ -666,11 +666,24 @@ CASE-INSENSITIVE controls case folding and LABEL names the asset category."
                               label rel source))))
       (puthash key source seen-files))))
 
+(defun lispm-package--dir-excluded-p (target exclude-dirs case-insensitive)
+  "Return non-nil when directory TARGET matches any entry in EXCLUDE-DIRS.
+Uses filesystem identity (`file-equal-p') when both paths exist, falling back
+to canonical comparison with CASE-INSENSITIVE folding."
+  (let ((true-dir (lispm-package--canonical-path target case-insensitive)))
+    (cl-some (lambda (ex)
+               (or (and (file-exists-p ex)
+                        (file-exists-p target)
+                        (file-equal-p target ex))
+                   (equal true-dir
+                          (lispm-package--canonical-path ex case-insensitive))))
+             exclude-dirs)))
+
 (defun lispm-package--copy-tree-deref (source dest &optional visited exclude-dirs
                                               seen-files root-dir case-insensitive label)
   "Copy SOURCE to DEST, dereferencing symlinks and rejecting dangling links.
 VISITED tracks active directory truenames to prevent symlink cycles.
-EXCLUDE-DIRS lists canonical directory paths to skip during traversal.
+EXCLUDE-DIRS lists directory paths to skip during traversal.
 SEEN-FILES, ROOT-DIR, CASE-INSENSITIVE, and LABEL enforce per-file collisions."
   (let* ((is-link (file-symlink-p source))
          (target (if is-link (file-truename source) source)))
@@ -682,7 +695,7 @@ SEEN-FILES, ROOT-DIR, CASE-INSENSITIVE, and LABEL enforce per-file collisions."
         (make-directory parent t)))
     (if (file-directory-p target)
         (let ((true-dir (lispm-package--canonical-path target case-insensitive)))
-          (unless (member true-dir exclude-dirs)
+          (unless (lispm-package--dir-excluded-p target exclude-dirs case-insensitive)
             (when (member true-dir visited)
               (signal 'lispm-package-validation-error
                       (list (format "Cyclic symbolic link detected at %s" source))))
@@ -707,16 +720,17 @@ to `lispm-package--copy-tree-deref'."
 
 (defun lispm-package--replace-symlink-with-target (path target &optional exclude-dirs)
   "Replace symlink PATH with a dereferenced copy of TARGET, preserving modes.
-EXCLUDE-DIRS lists canonical directories to skip during directory copies."
+EXCLUDE-DIRS lists directory paths to skip during directory copies."
   (let* ((parent-dir (file-name-directory path))
          (tmp-dir (make-temp-file (file-name-concat parent-dir ".lispm-mat-") t))
          (ci (lispm-package--case-insensitive-dir-p parent-dir))
          (tmp (file-name-concat tmp-dir (file-name-nondirectory path)))
-         (all-excludes (cons (lispm-package--canonical-path tmp-dir ci)
-                             exclude-dirs)))
+         (seen (make-hash-table :test #'equal))
+         (all-excludes (cons tmp-dir exclude-dirs)))
     (unwind-protect
         (progn
-          (lispm-package--copy-tree-deref target tmp nil all-excludes nil nil ci)
+          (lispm-package--copy-tree-deref
+           target tmp nil all-excludes seen tmp-dir ci "runtime")
           (when (and (not (file-directory-p target))
                      (not (eq system-type 'windows-nt)))
             (when-let* ((modes (file-modes target)))
@@ -790,7 +804,14 @@ directories."
                                                       &optional output-dir stage-root final-app)
   "Materialize all external symlinks in STAGED-APP resolved against RUNTIME.
 OUTPUT-DIR, STAGE-ROOT, and FINAL-APP are excluded when copying external dirs.
-Verify that the staged Emacs binary is a regular executable inside STAGED-APP."
+Verify that STAGED-APP is an independent directory and its Emacs binary is
+a regular executable."
+  (when (or (file-symlink-p staged-app)
+            (not (file-directory-p staged-app))
+            (and (file-exists-p runtime) (file-equal-p staged-app runtime)))
+    (signal 'lispm-package-build-error
+            (list (format "Staged runtime %s is not an independent directory copy of %s"
+                          staged-app runtime))))
   (lispm-package--walk-isolate-links
    runtime staged-app runtime staged-app output-dir stage-root final-app)
   (let ((emacs-bin (expand-file-name "Contents/MacOS/Emacs" staged-app)))
@@ -805,28 +826,28 @@ Verify that the staged Emacs binary is a regular executable inside STAGED-APP."
                             emacs-bin))))))
 
 (defun lispm-package--exclude-dirs-for-source (source output-dir stage-root final-app ci)
-  "Return canonical directories to exclude while copying SOURCE.
+  "Return directory paths to exclude while copying SOURCE.
 Always excludes STAGE-ROOT and FINAL-APP, plus OUTPUT-DIR when strictly
 inside SOURCE."
-  (let* ((src-c (lispm-package--canonical-path source ci))
-         (out-c (and output-dir (lispm-package--canonical-path output-dir ci)))
-         (excludes (delq nil
-                         (list (and stage-root
-                                    (lispm-package--canonical-path stage-root ci))
-                               (and final-app
-                                    (lispm-package--canonical-path final-app ci))))))
-    (when (and out-c
-               (not (equal out-c src-c))
-               (string-prefix-p (concat src-c "/") out-c))
-      (push out-c excludes))
+  (let ((excludes (delq nil (list stage-root final-app))))
+    (when (and output-dir
+               (not (and (file-exists-p output-dir)
+                         (file-exists-p source)
+                         (file-equal-p output-dir source)))
+               (not (equal (lispm-package--canonical-path output-dir ci)
+                           (lispm-package--canonical-path source ci)))
+               (lispm-package--path-within-p output-dir source ci))
+      (push output-dir excludes))
     excludes))
 
 (defun lispm-package--copy-runtime (runtime staged-app)
   "Copy Emacs RUNTIME bundle into STAGED-APP preserving symlinks and modes."
-  (if (and (lispm-package-macos-p) (executable-find "ditto"))
-      (lispm-package--run-tool "ditto" (list runtime staged-app)
-                               "Copying Emacs.app runtime")
-    (copy-directory runtime staged-app t t nil)))
+  (let ((src (file-truename runtime)))
+    (if (and (lispm-package-macos-p) (executable-find "ditto"))
+        (lispm-package--run-tool "ditto" (list src staged-app)
+                                 "Copying Emacs.app runtime")
+      (let ((copy-directory-create-symlink nil))
+        (copy-directory src staged-app t t nil)))))
 
 (defun lispm-package--copy-sdk (sdk-dir dest-dir)
   "Copy LispM UI sources, icons, and i18n catalogs from SDK-DIR into DEST-DIR."

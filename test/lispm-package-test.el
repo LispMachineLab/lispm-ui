@@ -1453,6 +1453,32 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
           (should (= (plist-get (lispm-kit-app-state app-def) :count) 1))
           (kill-buffer (lispm-kit-app-instance-buffer app-def))
           (setq app-def nil)
+          ;; 6. Non-initial slice added then reset leaves store clean (no spurious nil key),
+          ;;    long flat lists copy without stack overflow, records/hash-tables detach,
+          ;;    and string slice keys keep eq identity across reset.
+          (let* ((st (lispm-ui-store '(:count 1)))
+                 (base (lispm-ui-store-canonical-snapshot st)))
+            (lispm-ui-store-set st :extra 99)
+            (lispm-ui-store-reset st)
+            (should (equal (lispm-ui-store-canonical-snapshot st) base)))
+          (let* ((long-list (number-sequence 1 4000))
+                 (copied (lispm-ui-store--deep-copy long-list)))
+            (should (= (length copied) 4000))
+            (should (not (eq copied long-list))))
+          (let* ((ht (make-hash-table :test #'equal))
+                 (rec (record 'demo-rec "a"))
+                 (st (lispm-ui-store (list :ht ht :rec rec)))
+                 (base (lispm-ui-store-canonical-snapshot st)))
+            (puthash "k" 1 ht)
+            (should-not (equal (lispm-ui-store-canonical-snapshot st) base))
+            (setq base (lispm-ui-store-canonical-snapshot st))
+            (aset rec 1 "b")
+            (should-not (equal (lispm-ui-store-canonical-snapshot st) base)))
+          (let* ((skey (copy-sequence "str-key"))
+                 (st (lispm-ui-store (list skey 10))))
+            (lispm-ui-store-set st skey 20)
+            (lispm-ui-store-reset st)
+            (should (eql (lispm-ui-store-get st skey) 10)))
           ;; 5. Literal directory entry named "~" inside runtime stays inside staged-app,
           ;;    and external runtime dir containing output-dir does not recurse into staging.
           (unless (eq system-type 'windows-nt)

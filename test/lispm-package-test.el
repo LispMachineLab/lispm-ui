@@ -574,33 +574,20 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
 
 (ert-deftest lispm-package-native-launcher-ignores-dot-emacs-and-native-load-path ()
   "Compiled macOS launcher ignores ~/.emacs and clears EMACSNATIVELOADPATH."
-  (let* ((emacs-exe (expand-file-name invocation-name invocation-directory))
-         (emacs-contents (expand-file-name ".." invocation-directory))
-         (real-lisp (expand-file-name "Resources/lisp" emacs-contents))
-         (real-etc (expand-file-name "Resources/etc" emacs-contents)))
+  (let* ((emacs-app (directory-file-name
+                     (expand-file-name "../.." invocation-directory))))
     (skip-unless (and (eq system-type 'darwin)
                       (or (executable-find "cc") (executable-find "clang"))
-                      (file-directory-p real-lisp)
-                      (file-directory-p real-etc)))
+                      (file-directory-p emacs-app)
+                      (file-exists-p (expand-file-name "Contents/MacOS/Emacs" emacs-app))
+                      (file-exists-p (expand-file-name "Contents/Info.plist" emacs-app))
+                      (file-directory-p (expand-file-name "Contents/Resources/lisp" emacs-app))))
     (let* ((tmp (make-temp-file "lispm-pkg-native-" t))
-           (runtime (lispm-package-test--make-mock-runtime tmp "31.1"))
            (out-dir (expand-file-name "dist" tmp))
            (clean-home (expand-file-name "clean home" tmp))
            (fixture (expand-file-name "fx.txt" tmp)))
       (unwind-protect
           (progn
-            ;; Point mock runtime's Emacs, lisp, and etc at the running Emacs.app.
-            (delete-file (expand-file-name "Contents/MacOS/Emacs" runtime))
-            (make-symbolic-link emacs-exe (expand-file-name "Contents/MacOS/Emacs" runtime))
-            (when (file-directory-p (expand-file-name "libexec" invocation-directory))
-              (make-symbolic-link (expand-file-name "libexec" invocation-directory)
-                                  (expand-file-name "Contents/MacOS/libexec" runtime)))
-            (delete-directory (expand-file-name "Contents/Resources/lisp" runtime) t)
-            (make-symbolic-link real-lisp (expand-file-name "Contents/Resources/lisp" runtime))
-            (make-symbolic-link real-etc (expand-file-name "Contents/Resources/etc" runtime))
-            (when (file-directory-p (expand-file-name "Frameworks" emacs-contents))
-              (make-symbolic-link (expand-file-name "Frameworks" emacs-contents)
-                                  (expand-file-name "Contents/Frameworks" runtime)))
             (with-temp-file fixture (insert "Native launcher fixture\n"))
             (make-directory clean-home t)
             ;; Poison ~/.emacs so any user init lookup fails loudly.
@@ -617,7 +604,7 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
                           tmp))
                    (built (lispm-package-build-macos
                            spec
-                           :runtime runtime
+                           :runtime emacs-app
                            :output-dir out-dir
                            :sdk-dir lispm-package-test--repo
                            :sign nil
@@ -990,6 +977,174 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
                  tmp)
                 (expand-file-name "res-nfc" tmp))
                :type 'lispm-package-validation-error))))
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-package-round4-full-tree-isolation-and-unicode-overlap ()
+  "Verify full-tree external symlink isolation (icns/app/lisp) and NFC/NFD runtime overlap."
+  (let* ((tmp (make-temp-file "lispm-pkg-r4-" t))
+         (entry (expand-file-name "r4-entry.el" tmp)))
+    (unwind-protect
+        (progn
+          (with-temp-file entry
+            (insert ";;; r4-entry.el --- Entry -*- lexical-binding: t; -*-\n"
+                    "(defun r4-start () (interactive) nil)\n"
+                    "(provide 'r4-entry)\n"))
+          ;; 1. External symlinks for Emacs.icns, Resources/app, and Resources/lisp are materialized.
+          (unless (eq system-type 'windows-nt)
+            (let* ((rt (lispm-package-test--make-mock-runtime
+                        (expand-file-name "rt-ext" tmp) "31.1"))
+                   (ext-icns (expand-file-name "orig-Emacs.icns" tmp))
+                   (ext-app (expand-file-name "orig-app" tmp))
+                   (ext-init (expand-file-name "init/init.el" ext-app))
+                   (ext-lisp (expand-file-name "orig-lisp" tmp))
+                   (new-icns (expand-file-name "Emacs.icns" tmp)))
+              (with-temp-file ext-icns (insert "ORIGINAL-ICNS"))
+              (with-temp-file new-icns (insert "NEW-ICNS"))
+              (make-directory (file-name-directory ext-init) t)
+              (with-temp-file ext-init (insert ";; ORIGINAL-INIT\n"))
+              (make-directory ext-lisp t)
+              (with-temp-file (expand-file-name "cl-lib.el" ext-lisp) (insert ";; cl-lib\n"))
+              (make-symbolic-link ext-icns
+                                  (expand-file-name "Contents/Resources/Emacs.icns" rt))
+              (make-symbolic-link ext-app
+                                  (expand-file-name "Contents/Resources/app" rt))
+              (delete-directory (expand-file-name "Contents/Resources/lisp" rt) t)
+              (make-symbolic-link ext-lisp
+                                  (expand-file-name "Contents/Resources/lisp" rt))
+              (let ((built (lispm-package-build-macos
+                            (lispm-package-make-spec
+                             `(:name "FullIso" :bundle-id "org.example.fulliso"
+                               :icon ,new-icns
+                               :entry r4-start :entry-file ,entry)
+                             tmp)
+                            :runtime rt
+                            :output-dir (expand-file-name "out-fulliso" tmp)
+                            :sdk-dir lispm-package-test--repo
+                            :sign nil
+                            :compile-launcher nil)))
+                ;; External originals untouched!
+                (should (equal (with-temp-buffer (insert-file-contents ext-icns) (buffer-string))
+                               "ORIGINAL-ICNS"))
+                (should (equal (with-temp-buffer (insert-file-contents ext-init) (buffer-string))
+                               ";; ORIGINAL-INIT\n"))
+                ;; Deleting external lisp source leaves bundled Resources/lisp intact.
+                (delete-directory ext-lisp t)
+                (should-not (file-symlink-p (expand-file-name "Contents/Resources/lisp" built)))
+                (should (file-exists-p
+                         (expand-file-name "Contents/Resources/lisp/cl-lib.el" built))))))
+          ;; 2. Unicode NFC vs NFD runtime overlap (equal and nested) rejected on macOS.
+          (when (eq system-type 'darwin)
+            (let* ((nfc-parent (expand-file-name (concat "Caf" (string #x00e9)) tmp))
+                   (nfd-parent (expand-file-name (concat "Cafe" (string #x0301)) tmp))
+                   (rt-nfc (lispm-package-test--make-mock-runtime nfc-parent "31.1"))
+                   (plist-before (with-temp-buffer
+                                   (insert-file-contents
+                                    (expand-file-name "Contents/Info.plist" rt-nfc))
+                                   (buffer-string))))
+              ;; Equal output (NFD parent + name "Emacs" -> NFC Emacs.app).
+              (should-error
+               (lispm-package-build-macos
+                (lispm-package-make-spec
+                 `(:name "Emacs" :bundle-id "org.example.replacement"
+                   :entry r4-start :entry-file ,entry)
+                 tmp)
+                :runtime rt-nfc :output-dir nfd-parent
+                :sdk-dir lispm-package-test--repo :sign nil :compile-launcher nil)
+               :type 'lispm-package-validation-error)
+              ;; Nested non-existent output inside NFD-spelled runtime.
+              (should-error
+               (lispm-package-build-macos
+                (lispm-package-make-spec
+                 `(:name "Nested" :bundle-id "org.example.nested"
+                   :entry r4-start :entry-file ,entry)
+                 tmp)
+                :runtime rt-nfc
+                :output-dir (expand-file-name "Emacs.app/build/dist" nfd-parent)
+                :sdk-dir lispm-package-test--repo :sign nil :compile-launcher nil)
+               :type 'lispm-package-validation-error)
+              ;; Source Info.plist remains completely intact.
+              (should (equal (with-temp-buffer
+                               (insert-file-contents
+                                (expand-file-name "Contents/Info.plist" rt-nfc))
+                               (buffer-string))
+                             plist-before)))))
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-package-round4-store-read-vs-write-and-post-mount-autosave ()
+  "Reading absent store key does not autosave; :on-mount filename autosaves new files only."
+  (let* ((tmp (make-temp-file "lispm-pkg-r4-state-" t))
+         (shared-file (expand-file-name "shared.eld" tmp))
+         (mount-new (expand-file-name "mount-new.eld" tmp))
+         (mount-existing (expand-file-name "mount-existing.eld" tmp))
+         (app-a nil)
+         (app-new nil)
+         (app-ex nil))
+    (unwind-protect
+        (progn
+          ;; 1. Process A loads 42, only calls lispm-ui-store-get on absent :selection;
+          ;;    Process B writes 111; Process A exits and must NOT overwrite 111.
+          (with-temp-file shared-file (insert "(:version 1 :state (:count 42))\n"))
+          (lispm-kit-app-register
+           'lispm-pkg-r4-read-app 'lispm-ui-view-mode
+           :title "R4 Read App"
+           :state-file shared-file
+           :initial-state '(:count 0)
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-a (lispm-kit-app-launch 'lispm-pkg-r4-read-app))
+          (should (null (lispm-ui-store-get (lispm-kit-app-instance-store app-a) :selection)))
+          (with-temp-file shared-file (insert "(:version 1 :state (:count 111))\n"))
+          (lispm-kit-app--save-all-on-exit)
+          (kill-buffer (lispm-kit-app-instance-buffer app-a))
+          (setq app-a nil)
+          (let ((disk (with-temp-buffer (insert-file-contents shared-file) (read (current-buffer)))))
+            (should (= (plist-get (plist-get disk :state) :count) 111)))
+          ;; 2. :on-mount sets a NEW filename: dispatch 7->8 and close autosaves 8.
+          (defvar-local lispm-pkg-r4--path nil)
+          (lispm-kit-app-register
+           'lispm-pkg-r4-mount-new 'lispm-ui-view-mode
+           :title "R4 Mount New"
+           :state-file (lambda () lispm-pkg-r4--path)
+           :initial-state '(:count 7)
+           :default-route 'home
+           :on-mount (lambda (app)
+                       (with-current-buffer (lispm-kit-app-instance-buffer app)
+                         (setq-local lispm-pkg-r4--path mount-new)))
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-new (lispm-kit-app-launch 'lispm-pkg-r4-mount-new))
+          (lispm-kit-app-dispatch app-new (lambda (s) (plist-put s :count 8)))
+          (kill-buffer (lispm-kit-app-instance-buffer app-new))
+          (setq app-new nil)
+          (should (file-exists-p mount-new))
+          (let ((saved (with-temp-buffer (insert-file-contents mount-new) (read (current-buffer)))))
+            (should (= (plist-get (plist-get saved :state) :count) 8)))
+          ;; 3. :on-mount sets an EXISTING unloaded filename: autosave must NOT overwrite it.
+          (with-temp-file mount-existing (insert "(:version 1 :state (:count 99))\n"))
+          (lispm-kit-app-register
+           'lispm-pkg-r4-mount-ex 'lispm-ui-view-mode
+           :title "R4 Mount Existing"
+           :state-file (lambda () lispm-pkg-r4--path)
+           :initial-state '(:count 7)
+           :default-route 'home
+           :on-mount (lambda (app)
+                       (with-current-buffer (lispm-kit-app-instance-buffer app)
+                         (setq-local lispm-pkg-r4--path mount-existing)))
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-ex (lispm-kit-app-launch 'lispm-pkg-r4-mount-ex))
+          (lispm-kit-app-dispatch app-ex (lambda (s) (plist-put s :count 8)))
+          (kill-buffer (lispm-kit-app-instance-buffer app-ex))
+          (setq app-ex nil)
+          (let ((kept (with-temp-buffer (insert-file-contents mount-existing) (read (current-buffer)))))
+            (should (= (plist-get (plist-get kept :state) :count) 99))))
+      (when (and app-a (buffer-live-p (lispm-kit-app-instance-buffer app-a)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-a)))
+      (when (and app-new (buffer-live-p (lispm-kit-app-instance-buffer app-new)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-new)))
+      (when (and app-ex (buffer-live-p (lispm-kit-app-instance-buffer app-ex)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-ex)))
+      (remhash 'lispm-pkg-r4-read-app lispm-kit-app--registry)
+      (remhash 'lispm-pkg-r4-mount-new lispm-kit-app--registry)
+      (remhash 'lispm-pkg-r4-mount-ex lispm-kit-app--registry)
       (delete-directory tmp t))))
 
 (provide 'lispm-package-test)

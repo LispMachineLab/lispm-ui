@@ -602,13 +602,41 @@ Fold case when CASE-INSENSITIVE is non-nil."
            (norm (directory-file-name (replace-regexp-in-string "\\\\" "/" joined))))
       (if case-insensitive (downcase norm) norm))))
 
+(defun lispm-package--nearest-existing-ancestor (path)
+  "Return the nearest existing directory or file at or above PATH."
+  (let ((cur (directory-file-name (expand-file-name path))))
+    (while (and cur
+                (not (file-exists-p cur))
+                (let* ((dir (file-name-directory cur))
+                       (parent (and dir (directory-file-name dir))))
+                  (and parent (not (equal parent cur)))))
+      (setq cur (directory-file-name (file-name-directory cur))))
+    (and cur (file-exists-p cur) cur)))
+
+(defun lispm-package--ancestor-equals-p (child parent)
+  "Return non-nil when CHILD or an existing ancestor is `file-equal-p' to PARENT."
+  (when (and parent (file-exists-p parent))
+    (let* ((nearest (lispm-package--nearest-existing-ancestor child))
+           (cur (and nearest (directory-file-name (file-truename nearest))))
+           (found nil))
+      (while (and cur (not found))
+        (if (file-equal-p cur parent)
+            (setq found t)
+          (let* ((dir (file-name-directory cur))
+                 (next (and dir (directory-file-name dir))))
+            (setq cur (and next (not (equal next cur)) next)))))
+      found)))
+
 (defun lispm-package--path-within-p (child parent &optional case-insensitive)
   "Return non-nil when CHILD equals or is inside PARENT.
+Uses filesystem identity (`file-equal-p') across existing ancestors so
+Unicode-equivalent spellings (NFC/NFD) and symlinks are caught accurately.
 Fold case when CASE-INSENSITIVE is non-nil."
-  (let ((c (lispm-package--canonical-path child case-insensitive))
-        (p (lispm-package--canonical-path parent case-insensitive)))
-    (or (equal c p)
-        (string-prefix-p (concat p "/") c))))
+  (or (lispm-package--ancestor-equals-p child parent)
+      (let ((c (lispm-package--canonical-path child case-insensitive))
+            (p (lispm-package--canonical-path parent case-insensitive)))
+        (or (equal c p)
+            (string-prefix-p (concat p "/") c)))))
 
 (defun lispm-package--paths-overlap-p (path-a path-b &optional case-insensitive)
   "Return non-nil when PATH-A and PATH-B are equal or nested inside each other.
@@ -702,19 +730,26 @@ to `lispm-package--copy-tree-deref'."
             (when (file-directory-p tmp-dir)
               (ignore-errors (delete-directory tmp-dir t)))))))))
 
+(defun lispm-package--walk-isolate-links (dir root)
+  "Recursively materialize symlinks in DIR whose targets resolve outside ROOT."
+  (dolist (entry (directory-files dir t directory-files-no-dot-files-regexp))
+    (let ((link (file-symlink-p entry)))
+      (cond
+       (link
+        (unless (file-exists-p entry)
+          (signal 'lispm-package-runtime-error
+                  (list (format "Unresolved symbolic link in runtime: %s -> %s"
+                                entry link))))
+        (unless (lispm-package--path-within-p (file-truename entry) root)
+          (lispm-package--materialize-if-external entry root)))
+       ((file-directory-p entry)
+        (lispm-package--walk-isolate-links entry root))))))
+
 (defun lispm-package--isolate-staged-runtime (staged-app)
-  "Materialize external symlinks in STAGED-APP before any bundle mutations.
+  "Materialize all external symlinks in STAGED-APP before any bundle mutations.
 Verify that the staged Emacs binary is a regular executable inside STAGED-APP."
-  (let* ((contents (expand-file-name "Contents" staged-app))
-         (macos (expand-file-name "MacOS" contents))
-         (emacs-bin (expand-file-name "Emacs" macos))
-         (resources (expand-file-name "Resources" contents))
-         (plist (expand-file-name "Info.plist" contents)))
-    (dolist (p (list contents macos emacs-bin resources plist))
-      (lispm-package--materialize-if-external p staged-app))
-    (when (file-directory-p resources)
-      (dolist (lproj (directory-files resources t "\\.lproj\\'"))
-        (lispm-package--materialize-if-external lproj staged-app)))
+  (lispm-package--walk-isolate-links staged-app staged-app)
+  (let ((emacs-bin (expand-file-name "Contents/MacOS/Emacs" staged-app)))
     (unless (file-regular-p emacs-bin)
       (signal 'lispm-package-runtime-error
               (list (format "Staged Emacs binary is not a regular file: %s"

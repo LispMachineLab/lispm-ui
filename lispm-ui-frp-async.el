@@ -285,6 +285,7 @@ event once INTERVAL elapses.  CLOCK defaults to `float-time'."
   (slices nil :type hash-table)
   (initial nil :type list)
   (test #'equal :type function)
+  (revision 0 :type integer)
   (disposed nil :type boolean))
 
 (defun lispm-ui-store (initial-plist &optional test)
@@ -320,6 +321,7 @@ Each key holds an independent `lispm-ui-signal' compared with TEST
   "Atomically update slice KEY to VALUE (and MORE key-value pairs) in STORE."
   (unless (lispm-ui-store-p store)
     (signal 'lispm-ui-frp-error (list "Not a store" store)))
+  (cl-incf (lispm-ui-store-revision store))
   (lispm-ui-frp-batch
     (lispm-ui-signal-set (lispm-ui-store-signal store key) value)
     (cl-loop for (k v) on more by #'cddr
@@ -329,6 +331,7 @@ Each key holds an independent `lispm-ui-signal' compared with TEST
 (defun lispm-ui-store-update (store key fn &rest args)
   "Update slice KEY in STORE by applying FN to its current value and ARGS."
   (let ((sig (lispm-ui-store-signal store key)))
+    (cl-incf (lispm-ui-store-revision store))
     (lispm-ui-signal-set sig (apply fn (lispm-ui-signal-get sig) args))))
 
 (defun lispm-ui-store-select (store keys fn &optional test)
@@ -355,6 +358,7 @@ single key passes through its value and multiple keys pass a list."
 (defun lispm-ui-store-reset (store &optional snapshot)
   "Reset STORE slices to SNAPSHOT (or original initial values) in one batch."
   (let ((target (or snapshot (lispm-ui-store-initial store))))
+    (cl-incf (lispm-ui-store-revision store))
     (lispm-ui-frp-batch
       (maphash (lambda (k sig)
                  (lispm-ui-signal-set sig (plist-get target k)))

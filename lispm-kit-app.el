@@ -267,8 +267,9 @@ existed but could not be read or migrated."
   "Return non-nil when APP store differs from its last loaded or saved snapshot."
   (let ((store (lispm-kit-app-instance-store app)))
     (and (lispm-ui-store-p store)
-         (not (equal (lispm-ui-store-canonical-snapshot store)
-                     (lispm-kit-app-instance-last-saved-snapshot app))))))
+         (not (equal-including-properties
+               (lispm-ui-store-canonical-snapshot store)
+               (lispm-kit-app-instance-last-saved-snapshot app))))))
 
 (defun lispm-kit-app--auto-save-p (app)
   "Return non-nil when APP should automatically persist state on close/exit."
@@ -303,7 +304,7 @@ existed but could not be read or migrated."
                 (with-temp-file tmp
                   (let ((print-level nil)
                         (print-length nil)
-                        (print-circle nil))
+                        (print-circle t))
                     (prin1 payload (current-buffer))
                     (insert "\n")))
                 (rename-file tmp file t)
@@ -335,7 +336,14 @@ existed but could not be read or migrated."
         (setf (lispm-kit-app-instance-dirty app) t)
         (lispm-ui-frp-batch
           (cl-loop for (k v) on next by #'cddr
-                   do (lispm-ui-store-set store k v))
+                   do (let ((old-v (and (plist-member prev k) (plist-get prev k))))
+                        (if (and (hash-table-p v)
+                                 (hash-table-p old-v)
+                                 (equal-including-properties
+                                  (lispm-ui-store--canonicalize v)
+                                  (lispm-ui-store--canonicalize old-v)))
+                            (lispm-ui-store-set store k old-v)
+                          (lispm-ui-store-set store k v))))
           (lispm-ui-signal-set
            (lispm-kit-app-instance-rev-signal app)
            (1+ (lispm-ui-signal-get (lispm-kit-app-instance-rev-signal app)))))
@@ -645,7 +653,8 @@ existed but could not be read or migrated."
                  (loaded (lispm-kit-app--load-state-result spec launch-state-file))
                  (init-state (car loaded))
                  (load-failed (cdr loaded))
-                 (store (lispm-ui-with-scope scope (lispm-ui-store init-state)))
+                 (store (lispm-ui-with-scope scope
+                          (lispm-ui-store init-state #'equal-including-properties)))
                  (rev (lispm-ui-with-scope scope (lispm-ui-signal 0)))
                  (r-id (or route (lispm-kit-app-spec-default-route spec)
                            (car (car (lispm-kit-app-spec-routes spec)))))

@@ -680,11 +680,14 @@ to canonical comparison with CASE-INSENSITIVE folding."
              exclude-dirs)))
 
 (defun lispm-package--copy-tree-deref (source dest &optional visited exclude-dirs
-                                              seen-files root-dir case-insensitive label)
-  "Copy SOURCE to DEST, dereferencing symlinks and rejecting dangling links.
+                                              seen-files root-dir case-insensitive label
+                                              subtree-root)
+  "Copy SOURCE to DEST, dereferencing external symlinks and checking links.
 VISITED tracks active directory truenames to prevent symlink cycles.
 EXCLUDE-DIRS lists directory paths to skip during traversal.
-SEEN-FILES, ROOT-DIR, CASE-INSENSITIVE, and LABEL enforce per-file collisions."
+SEEN-FILES, ROOT-DIR, CASE-INSENSITIVE, and LABEL enforce per-file collisions.
+When SUBTREE-ROOT is non-nil, relative symlinks whose resolved targets stay
+inside SUBTREE-ROOT are preserved as relative symlinks."
   (let* ((is-link (file-symlink-p source))
          (target (if is-link (file-truename source) source)))
     (when (and is-link (not (file-exists-p target)))
@@ -693,22 +696,30 @@ SEEN-FILES, ROOT-DIR, CASE-INSENSITIVE, and LABEL enforce per-file collisions."
     (let ((parent (file-name-directory (directory-file-name dest))))
       (when (and parent (not (file-directory-p parent)))
         (make-directory parent t)))
-    (if (file-directory-p target)
-        (let ((true-dir (lispm-package--canonical-path target case-insensitive)))
-          (unless (lispm-package--dir-excluded-p target exclude-dirs case-insensitive)
-            (when (member true-dir visited)
-              (signal 'lispm-package-validation-error
-                      (list (format "Cyclic symbolic link detected at %s" source))))
-            (make-directory dest t)
-            (dolist (child (directory-files target nil directory-files-no-dot-files-regexp))
-              (lispm-package--copy-tree-deref
-               (file-name-concat target child)
-               (file-name-concat dest child)
-               (cons true-dir visited)
-               exclude-dirs seen-files root-dir case-insensitive label))))
+    (cond
+     ((and is-link subtree-root
+           (not (file-name-absolute-p is-link))
+           (lispm-package--path-within-p target subtree-root case-insensitive))
       (lispm-package--record-dest-file
        dest root-dir source seen-files case-insensitive (or label "file"))
-      (copy-file target dest t t t))))
+      (make-symbolic-link is-link dest t))
+     ((file-directory-p target)
+      (let ((true-dir (lispm-package--canonical-path target case-insensitive)))
+        (unless (lispm-package--dir-excluded-p target exclude-dirs case-insensitive)
+          (when (member true-dir visited)
+            (signal 'lispm-package-validation-error
+                    (list (format "Cyclic symbolic link detected at %s" source))))
+          (make-directory dest t)
+          (dolist (child (directory-files target nil directory-files-no-dot-files-regexp))
+            (lispm-package--copy-tree-deref
+             (file-name-concat target child)
+             (file-name-concat dest child)
+             (cons true-dir visited)
+             exclude-dirs seen-files root-dir case-insensitive label subtree-root)))))
+     (t
+      (lispm-package--record-dest-file
+       dest root-dir source seen-files case-insensitive (or label "file"))
+      (copy-file target dest t t t)))))
 
 (defun lispm-package--copy-entry (source dest &optional exclude-dirs
                                          seen-files root-dir case-insensitive label)
@@ -730,7 +741,8 @@ EXCLUDE-DIRS lists directory paths to skip during directory copies."
     (unwind-protect
         (progn
           (lispm-package--copy-tree-deref
-           target tmp nil all-excludes seen tmp-dir ci "runtime")
+           target tmp nil all-excludes seen tmp-dir ci "runtime"
+           (and (file-directory-p target) target))
           (when (and (not (file-directory-p target))
                      (not (eq system-type 'windows-nt)))
             (when-let* ((modes (file-modes target)))

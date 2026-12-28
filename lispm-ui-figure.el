@@ -1,0 +1,127 @@
+;;; lispm-ui-figure.el --- Place interactive figures beside text  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Ryan.K
+
+;; Author: Ryan.K
+;; URL: https://github.com/LispMachineLab/lispm-ui
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;; This file is not part of GNU Emacs.
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU Affero General Public License as published
+;; by the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU Affero General Public License for more details.
+
+;; You should have received a copy of the GNU Affero General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;; A figure occupies successive display rows in a single buffer.  Each
+;; slice displays the same image object so Emacs reports a point in its
+;; original coordinate system.  The accompanying text remains buffer
+;; text, including faces, buttons and keyboard traversal.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'lispm-ui-base)
+(require 'lispm-ui-text)
+
+(defun lispm-ui-figure--line-p (text)
+  "Return non-nil if TEXT is a single display line."
+  (and (stringp text) (not (string-search "\n" text))))
+
+(defun lispm-ui-figure--row (line default)
+  "Return a height and string pair for LINE with DEFAULT pixel height."
+  (pcase-let ((`(,height . ,text) (if (consp line) line (cons default line))))
+    (cl-check-type height (integer 1 *))
+    (cl-check-type text (satisfies lispm-ui-figure--line-p))
+    (cons height text)))
+
+(defun lispm-ui-figure--fallback (alt rows indent)
+  "Render ALT and ROWS with INDENT columns of plain spacing."
+  (let* ((prefix (make-string indent ?\s))
+         (lines (mapcar #'cdr rows))
+         (body (if (and lines (equal alt "")) lines (cons alt lines)))
+         (text (mapconcat (lambda (line) (concat prefix line "\n")) body)))
+    (remove-list-of-text-properties 0 (length text) '(display line-height) text)
+    text))
+
+(defun lispm-ui-figure--strut (height)
+  "Return a zero-width space reserving at least HEIGHT pixels."
+  (propertize " " 'display `(space :width (0) :height (,height))))
+
+(cl-defun lispm-ui-figure (image lines &key width height (row-height 24)
+                                 (gap 12) (indent 0) stacked caption (alt ""))
+  "Return IMAGE and styled LINES as one newline-terminated string.
+Supply the displayed WIDTH and HEIGHT of IMAGE in positive integer
+pixels.  A line is a prewrapped string or a pair (PIXELS . STRING).
+PIXELS overrides ROW-HEIGHT for one row.  Both must be positive
+integers.  Empty strings reserve space.
+
+INDENT sets the left inset of the figure.  Text starts GAP pixels
+beyond the image and stays aligned below it.  With STACKED non-nil,
+text starts below the image at INDENT, ignoring GAP.  An optional
+single-line CAPTION fits under the image, beside the first overflow
+row or before the text when stacked.  Use zero line spacing in the
+buffer.  Choose row heights that accommodate the
+tallest glyph on each row and fit each line to the available width
+to prevent breaks between slices.  See `lispm-ui-text-wrap-pixels'.
+
+On a terminal or with nil IMAGE, place the single line ALT above the
+text and count INDENT in columns.  Image maps and text buttons remain
+attached to their original objects on graphical displays."
+  (cl-check-type image (or null (satisfies imagep)))
+  (cl-check-type lines (satisfies proper-list-p))
+  (cl-check-type row-height (integer 1 *))
+  (cl-check-type indent (integer 0 *))
+  (cl-check-type gap (integer 0 *))
+  (cl-check-type stacked boolean)
+  (when caption (cl-check-type caption (satisfies lispm-ui-figure--line-p)))
+  (cl-check-type alt (satisfies lispm-ui-figure--line-p))
+  (when (or width (and image (not (lispm-ui-tty-p))))
+    (cl-check-type width (integer 1 *)))
+  (when (or height (and image (not (lispm-ui-tty-p))))
+    (cl-check-type height (integer 1 *)))
+  (let ((rows (mapcar (lambda (line) (lispm-ui-figure--row line row-height))
+                      lines)))
+    (if (or (null image) (lispm-ui-tty-p))
+        (lispm-ui-figure--fallback
+         alt (if caption (cons (cons row-height caption) rows) rows) indent)
+      (let* ((left (when (> indent 0) (lispm-ui-text-space indent)))
+             (column (if stacked left (lispm-ui-text-to (+ indent width gap))))
+             (end (propertize "\n" 'line-height t))
+             (y 0))
+        (concat
+         (mapconcat
+          #'identity
+          (cl-loop while (< y height)
+                   for row = (unless stacked (pop rows))
+                   for pixels = (or (car row) row-height)
+                   for band = (min pixels (- height y))
+                   for slice = (list (list 'slice 0 y width band) image)
+                   collect (concat left
+                                   (propertize " " 'display slice 'rear-nonsticky t)
+                                   (when row column)
+                                   (when (and row (< band pixels))
+                                     (lispm-ui-figure--strut pixels))
+                                   (cdr row) end)
+                   do (cl-incf y band)))
+         (when caption
+           (let ((row (unless stacked (pop rows))))
+             (concat left (lispm-ui-figure--strut (max row-height (or (car row) 0)))
+                     caption (when row column) (cdr row) end)))
+         (mapconcat (lambda (row)
+                      (concat column (lispm-ui-figure--strut (car row))
+                              (cdr row) end))
+                    rows))))))
+
+(provide 'lispm-ui-figure)
+;;; lispm-ui-figure.el ends here

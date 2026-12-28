@@ -733,10 +733,30 @@ to `lispm-package--copy-tree-deref'."
       (when (and link (not inside))
         (lispm-package--replace-symlink-with-target path (file-truename path))))))
 
+(defun lispm-package--preserved-internal-link-p (link src-target staged-entry runtime staged-app)
+  "Return non-nil when LINK is a safe internal relative link in STAGED-APP.
+Requires LINK to be relative, SRC-TARGET to lie within RUNTIME, and
+STAGED-ENTRY to resolve inside STAGED-APP to the corresponding relative path."
+  (and (not (file-name-absolute-p link))
+       (lispm-package--path-within-p src-target runtime)
+       (file-exists-p staged-entry)
+       (let ((staged-target (file-truename staged-entry)))
+         (and (lispm-package--path-within-p staged-target staged-app)
+              (let ((ci (lispm-package--case-insensitive-dir-p staged-app)))
+                (equal (lispm-package--collision-key
+                        (file-relative-name staged-target (file-truename staged-app))
+                        ci)
+                       (lispm-package--collision-key
+                        (file-relative-name src-target (file-truename runtime))
+                        ci)))))))
+
 (defun lispm-package--walk-isolate-links (src-dir staged-dir runtime staged-app)
-  "Materialize symlinks in STAGED-DIR whose targets in RUNTIME resolve outside it.
+  "Materialize symlinks in STAGED-DIR that do not safely stay inside STAGED-APP.
 SRC-DIR is the corresponding directory inside the original RUNTIME bundle, so
-relative external symlinks resolve against RUNTIME rather than STAGED-APP."
+relative external symlinks resolve against RUNTIME rather than STAGED-APP.
+Absolute internal links and external links are materialized from SRC-DIR's
+resolved target; only relative internal links whose staged resolution matches
+the corresponding path inside STAGED-APP are preserved."
   (dolist (name (directory-files staged-dir nil directory-files-no-dot-files-regexp))
     (let* ((staged-entry (expand-file-name name staged-dir))
            (src-entry (expand-file-name name src-dir))
@@ -750,9 +770,10 @@ relative external symlinks resolve against RUNTIME rather than STAGED-APP."
             (signal 'lispm-package-runtime-error
                     (list (format "Unresolved symbolic link in runtime: %s -> %s"
                                   ref link))))
-          (let ((target (file-truename ref)))
-            (unless (lispm-package--path-within-p target runtime)
-              (lispm-package--replace-symlink-with-target staged-entry target)))))
+          (let ((src-target (file-truename ref)))
+            (unless (lispm-package--preserved-internal-link-p
+                     link src-target staged-entry runtime staged-app)
+              (lispm-package--replace-symlink-with-target staged-entry src-target)))))
        ((file-directory-p staged-entry)
         (lispm-package--walk-isolate-links
          src-entry staged-entry runtime staged-app))))))

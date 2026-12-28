@@ -75,7 +75,7 @@
   history forward-stack
   split side-buffers
   size-hook select-hook
-  state-file state-load-failed last-saved-versions
+  state-file state-load-failed last-saved-snapshot
   dirty active rendering closed)
 
 (defvar-local lispm-kit-app--current nil
@@ -264,11 +264,11 @@ existed but could not be read or migrated."
         spec (lispm-kit-app--resolve-state-file spec))))
 
 (defun lispm-kit-app--state-modified-p (app)
-  "Return non-nil when any slice in APP store changed since last load or save."
+  "Return non-nil when APP store differs from its last loaded or saved snapshot."
   (let ((store (lispm-kit-app-instance-store app)))
     (and (lispm-ui-store-p store)
-         (not (equal (lispm-ui-store-write-versions store)
-                     (lispm-kit-app-instance-last-saved-versions app))))))
+         (not (equal (lispm-ui-store-canonical-snapshot store)
+                     (lispm-kit-app-instance-last-saved-snapshot app))))))
 
 (defun lispm-kit-app--auto-save-p (app)
   "Return non-nil when APP should automatically persist state on close/exit."
@@ -307,8 +307,8 @@ existed but could not be read or migrated."
                     (insert "\n")))
                 (rename-file tmp file t)
                 (setf (lispm-kit-app-instance-state-file app) file
-                      (lispm-kit-app-instance-last-saved-versions app)
-                      (lispm-ui-store-write-versions store)
+                      (lispm-kit-app-instance-last-saved-snapshot app)
+                      (lispm-ui-store-canonical-snapshot store)
                       (lispm-kit-app-instance-state-load-failed app) nil
                       (lispm-kit-app-instance-dirty app) nil)
                 file)
@@ -329,7 +329,7 @@ existed but could not be read or migrated."
              (not (lispm-kit-app-instance-closed app))
              (functionp updater))
     (let* ((prev (lispm-kit-app-state app))
-           (next (funcall updater (copy-tree prev)))
+           (next (funcall updater (copy-tree prev t)))
            (store (lispm-kit-app-instance-store app)))
       (when (listp next)
         (setf (lispm-kit-app-instance-dirty app) t)
@@ -658,7 +658,7 @@ existed but could not be read or migrated."
                        :rev-signal rev
                        :state-file launch-state-file
                        :state-load-failed load-failed
-                       :last-saved-versions (lispm-ui-store-write-versions store)
+                       :last-saved-snapshot (lispm-ui-store-canonical-snapshot store)
                        :history (when r-id (list (list :route r-id :params params :label r-lbl)))
                        :split (lispm-ui-split-create :main-window (selected-window)))))
             (setq lispm-ui-view-scope scope

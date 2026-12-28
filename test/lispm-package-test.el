@@ -1261,5 +1261,143 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
       (remhash 'lispm-pkg-pr74-noop lispm-kit-app--registry)
       (delete-directory tmp t))))
 
+(ert-deftest lispm-package-pr74-adversarial-invariants ()
+  "Test absolute internal runtime links, in-place plist/vector edits, explicit nil keys, and revert-to-baseline."
+  (let* ((tmp (make-temp-file "lispm-pkg-adv-" t))
+         (inplace-file (expand-file-name "inplace.eld" tmp))
+         (vec-file (expand-file-name "vec.eld" tmp))
+         (nilkey-file (expand-file-name "nilkey.eld" tmp))
+         (revert-file (expand-file-name "revert.eld" tmp))
+         (app-p nil)
+         (app-v nil)
+         (app-k nil)
+         (app-r nil))
+    (unwind-protect
+        (progn
+          ;; 1. Absolute internal symlinks inside runtime (icns + lisp) are materialized;
+          ;;    originals stay untouched and bundle survives moving/deleting runtime.
+          (unless (eq system-type 'windows-nt)
+            (let* ((rt (lispm-package-test--make-mock-runtime
+                        (expand-file-name "rt-abs" tmp) "31.1"))
+                   (orig-dir (expand-file-name "Contents/Resources/Originals" rt))
+                   (orig-icns (expand-file-name "Emacs.icns" orig-dir))
+                   (orig-lisp (expand-file-name "Contents/Resources/RealLisp" rt))
+                   (new-icns (expand-file-name "Emacs.icns" tmp))
+                   (entry (expand-file-name "adv-e.el" tmp)))
+              (make-directory orig-dir t)
+              (make-directory orig-lisp t)
+              (with-temp-file orig-icns (insert "SOURCE-ORIG-ICNS"))
+              (with-temp-file new-icns (insert "REPLACEMENT-ICNS"))
+              (with-temp-file (expand-file-name "cl-lib.el" orig-lisp) (insert ";; real cl-lib\n"))
+              (with-temp-file entry (insert "(defun adv-e () (interactive) nil)\n"))
+              ;; Absolute symlinks pointing inside the same input runtime.
+              (make-symbolic-link orig-icns
+                                  (expand-file-name "Contents/Resources/Emacs.icns" rt))
+              (delete-directory (expand-file-name "Contents/Resources/lisp" rt) t)
+              (make-symbolic-link orig-lisp
+                                  (expand-file-name "Contents/Resources/lisp" rt))
+              ;; Also keep a valid relative internal symlink to verify it stays relative.
+              (make-symbolic-link "Originals/Emacs.icns"
+                                  (expand-file-name "Contents/Resources/RelCopy.icns" rt))
+              (let ((built (lispm-package-build-macos
+                            (lispm-package-make-spec
+                             `(:name "AbsInt" :bundle-id "org.example.absint"
+                               :icon ,new-icns :entry adv-e :entry-file ,entry)
+                             tmp)
+                            :runtime rt :output-dir (expand-file-name "out-abs" tmp)
+                            :sdk-dir lispm-package-test--repo
+                            :sign nil :compile-launcher nil)))
+                ;; Original runtime icon was NOT overwritten!
+                (should (equal (with-temp-buffer (insert-file-contents orig-icns) (buffer-string))
+                               "SOURCE-ORIG-ICNS"))
+                ;; Relative internal link was preserved inside staged bundle.
+                (should (equal (file-symlink-p (expand-file-name "Contents/Resources/RelCopy.icns" built))
+                               "Originals/Emacs.icns"))
+                ;; Deleting entire source runtime leaves built bundle's Resources/lisp intact!
+                (delete-directory rt t)
+                (should-not (file-symlink-p (expand-file-name "Contents/Resources/lisp" built)))
+                (should (file-exists-p
+                         (expand-file-name "Contents/Resources/lisp/cl-lib.el" built))))))
+          ;; 2. In-place plist mutation via lispm-ui-store-update persists on close.
+          (with-temp-file inplace-file (insert "(:version 1 :state (:settings (:theme light)))\n"))
+          (lispm-kit-app-register
+           'lispm-pkg-adv-plist 'lispm-ui-view-mode
+           :title "Adv Plist"
+           :state-file inplace-file
+           :initial-state '(:settings (:theme light))
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-p (lispm-kit-app-launch 'lispm-pkg-adv-plist))
+          (lispm-ui-store-update (lispm-kit-app-instance-store app-p)
+                                 :settings #'plist-put :theme 'dark)
+          (kill-buffer (lispm-kit-app-instance-buffer app-p))
+          (setq app-p nil)
+          (let ((saved (with-temp-buffer (insert-file-contents inplace-file) (read (current-buffer)))))
+            (should (eq (plist-get (plist-get (plist-get saved :state) :settings) :theme) 'dark)))
+          ;; 3. In-place vector mutation via aset inside dispatch persists on close.
+          (with-temp-file vec-file (insert "(:version 1 :state (:vec [1 2]))\n"))
+          (lispm-kit-app-register
+           'lispm-pkg-adv-vec 'lispm-ui-view-mode
+           :title "Adv Vec"
+           :state-file vec-file
+           :initial-state '(:vec [0 0])
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-v (lispm-kit-app-launch 'lispm-pkg-adv-vec))
+          (lispm-kit-app-dispatch app-v (lambda (s) (aset (plist-get s :vec) 0 99) s))
+          (kill-buffer (lispm-kit-app-instance-buffer app-v))
+          (setq app-v nil)
+          (let ((saved (with-temp-buffer (insert-file-contents vec-file) (read (current-buffer)))))
+            (should (equal (plist-get (plist-get saved :state) :vec) [99 2])))
+          ;; 4. Explicitly storing nil for a new key persists the key (plist-member is non-nil).
+          (with-temp-file nilkey-file (insert "(:version 1 :state (:count 1))\n"))
+          (lispm-kit-app-register
+           'lispm-pkg-adv-nilkey 'lispm-ui-view-mode
+           :title "Adv NilKey"
+           :state-file nilkey-file
+           :initial-state '(:count 0)
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-k (lispm-kit-app-launch 'lispm-pkg-adv-nilkey))
+          (lispm-kit-app-dispatch app-k (lambda (s) (plist-put s :accepted nil)))
+          (kill-buffer (lispm-kit-app-instance-buffer app-k))
+          (setq app-k nil)
+          (let* ((saved (with-temp-buffer (insert-file-contents nilkey-file) (read (current-buffer))))
+                 (st (plist-get saved :state)))
+            (should (plist-member st :accepted))
+            (should (null (plist-get st :accepted))))
+          ;; 5. Reverting 42 -> 43 -> reset to 42 does NOT overwrite newer 111 on close.
+          (with-temp-file revert-file (insert "(:version 1 :state (:count 42))\n"))
+          (lispm-kit-app-register
+           'lispm-pkg-adv-revert 'lispm-ui-view-mode
+           :title "Adv Revert"
+           :state-file revert-file
+           :initial-state '(:count 0)
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-r (lispm-kit-app-launch 'lispm-pkg-adv-revert))
+          (let ((st (lispm-kit-app-instance-store app-r)))
+            (lispm-ui-store-set st :count 43)
+            (lispm-ui-store-reset st))
+          (with-temp-file revert-file (insert "(:version 1 :state (:count 111))\n"))
+          (lispm-kit-app--save-all-on-exit)
+          (kill-buffer (lispm-kit-app-instance-buffer app-r))
+          (setq app-r nil)
+          (let ((kept (with-temp-buffer (insert-file-contents revert-file) (read (current-buffer)))))
+            (should (= (plist-get (plist-get kept :state) :count) 111))))
+      (when (and app-p (buffer-live-p (lispm-kit-app-instance-buffer app-p)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-p)))
+      (when (and app-v (buffer-live-p (lispm-kit-app-instance-buffer app-v)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-v)))
+      (when (and app-k (buffer-live-p (lispm-kit-app-instance-buffer app-k)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-k)))
+      (when (and app-r (buffer-live-p (lispm-kit-app-instance-buffer app-r)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-r)))
+      (remhash 'lispm-pkg-adv-plist lispm-kit-app--registry)
+      (remhash 'lispm-pkg-adv-vec lispm-kit-app--registry)
+      (remhash 'lispm-pkg-adv-nilkey lispm-kit-app--registry)
+      (remhash 'lispm-pkg-adv-revert lispm-kit-app--registry)
+      (delete-directory tmp t))))
+
 (provide 'lispm-package-test)
 ;;; lispm-package-test.el ends here

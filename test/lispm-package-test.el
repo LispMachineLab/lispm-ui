@@ -852,5 +852,145 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
                             :type 'lispm-package-runtime-error))))
       (delete-directory tmp t))))
 
+(ert-deftest lispm-package-round3-kit-app-mode-dir-on-mount-and-store-set ()
+  "Verify mode-hook default-directory, :on-mount explicit save, and direct store-set autosave."
+  (let* ((tmp (make-temp-file "lispm-pkg-r3-state-" t))
+         (caller-dir (file-name-as-directory (expand-file-name "caller" tmp)))
+         (app-dir (file-name-as-directory (expand-file-name "app-proj" tmp)))
+         (caller-state (expand-file-name "state.eld" caller-dir))
+         (app-state (expand-file-name "state.eld" app-dir))
+         (mount-state (expand-file-name "mount-state.eld" tmp))
+         (app1 nil)
+         (app2 nil))
+    (unwind-protect
+        (progn
+          (make-directory caller-dir t)
+          (make-directory app-dir t)
+          (with-temp-file caller-state (insert "(:version 1 :state (:count 18))\n"))
+          (with-temp-file app-state (insert "(:version 1 :state (:count 42))\n"))
+          ;; 1. Mode hook sets default-directory to app-dir; launched from caller-dir.
+          (define-derived-mode lispm-pkg-r3-proj-mode lispm-ui-view-mode "R3Proj"
+            (setq default-directory app-dir))
+          (lispm-kit-app-register
+           'lispm-pkg-r3-proj-app 'lispm-pkg-r3-proj-mode
+           :title "R3 Proj App"
+           :state-file "state.eld"
+           :initial-state '(:count 0)
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (let ((default-directory caller-dir))
+            (setq app1 (lispm-kit-app-launch 'lispm-pkg-r3-proj-app)))
+          (should (= (plist-get (lispm-kit-app-state app1) :count) 42))
+          ;; Direct lispm-ui-store-set without dispatch still triggers autosave on close.
+          (lispm-ui-store-set (lispm-kit-app-instance-store app1) :count 43)
+          (kill-buffer (lispm-kit-app-instance-buffer app1))
+          (setq app1 nil)
+          (let ((c-data (with-temp-buffer (insert-file-contents caller-state) (read (current-buffer))))
+                (a-data (with-temp-buffer (insert-file-contents app-state) (read (current-buffer)))))
+            (should (= (plist-get (plist-get c-data :state) :count) 18))
+            (should (= (plist-get (plist-get a-data :state) :count) 43)))
+          ;; 2. Explicit save works when :state-file callback acquires filename in :on-mount.
+          (defvar-local lispm-pkg-r3--mount-path nil)
+          (lispm-kit-app-register
+           'lispm-pkg-r3-mount-app 'lispm-ui-view-mode
+           :title "R3 Mount App"
+           :state-file (lambda () lispm-pkg-r3--mount-path)
+           :initial-state '(:count 7)
+           :default-route 'home
+           :on-mount (lambda (app)
+                       (with-current-buffer (lispm-kit-app-instance-buffer app)
+                         (setq-local lispm-pkg-r3--mount-path mount-state)))
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app2 (lispm-kit-app-launch 'lispm-pkg-r3-mount-app))
+          (should (equal (lispm-kit-app-save-state app2) mount-state))
+          (should (file-exists-p mount-state)))
+      (when (and app1 (buffer-live-p (lispm-kit-app-instance-buffer app1)))
+        (kill-buffer (lispm-kit-app-instance-buffer app1)))
+      (when (and app2 (buffer-live-p (lispm-kit-app-instance-buffer app2)))
+        (kill-buffer (lispm-kit-app-instance-buffer app2)))
+      (remhash 'lispm-pkg-r3-proj-app lispm-kit-app--registry)
+      (remhash 'lispm-pkg-r3-mount-app lispm-kit-app--registry)
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-package-round3-runtime-isolation-perms-ancestors-and-nfc ()
+  "Verify materialized exec perms, linked Contents/{Resources,MacOS}, multi-missing overlap, and NFC/NFD collisions."
+  (let* ((tmp (make-temp-file "lispm-pkg-r3-" t))
+         (runtime (lispm-package-test--make-mock-runtime tmp "31.1"))
+         (entry (expand-file-name "r3-entry.el" tmp)))
+    (unwind-protect
+        (progn
+          (with-temp-file entry
+            (insert ";;; r3-entry.el --- Entry -*- lexical-binding: t; -*-\n"
+                    "(defun r3-start () (interactive) nil)\n"
+                    "(provide 'r3-entry)\n"))
+          ;; 1. Multi-level non-existent output inside runtime is rejected.
+          (let ((deep-out (expand-file-name "build/dist" runtime)))
+            (should-error
+             (lispm-package--validate-non-overlapping-output
+              runtime deep-out (expand-file-name "MyApp.app" deep-out))
+             :type 'lispm-package-validation-error))
+          ;; 2. Linked Contents/MacOS, Contents/Resources, and Emacs binary are isolated & executable.
+          (unless (eq system-type 'windows-nt)
+            (let* ((ext-root (expand-file-name "external-rt" tmp))
+                   (ext-macos (expand-file-name "MacOS" ext-root))
+                   (ext-res (expand-file-name "Resources" ext-root))
+                   (ext-lproj (expand-file-name "English.lproj" ext-res))
+                   (ext-bin (expand-file-name "real-emacs" tmp))
+                   (rt-linked (expand-file-name "Linked.app" tmp))
+                   (rt-contents (expand-file-name "Contents" rt-linked)))
+              (make-directory ext-macos t)
+              (make-directory (expand-file-name "lisp" ext-res) t)
+              (make-directory ext-lproj t)
+              (make-directory rt-contents t)
+              (with-temp-file ext-bin
+                (insert "#!/bin/sh\necho \"GNU Emacs 31.1\"\nexit 0\n"))
+              (set-file-modes ext-bin #o755)
+              (make-symbolic-link ext-bin (expand-file-name "Emacs" ext-macos))
+              (with-temp-file (expand-file-name "InfoPlist.strings" ext-lproj)
+                (insert "CFBundleName = \"Emacs\";\n"))
+              (with-temp-file (expand-file-name "Info.plist" rt-contents)
+                (insert "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                        "<plist version=\"1.0\"><dict>\n"
+                        "<key>CFBundleShortVersionString</key><string>31.1</string>\n"
+                        "</dict></plist>\n"))
+              (make-symbolic-link ext-macos (expand-file-name "MacOS" rt-contents))
+              (make-symbolic-link ext-res (expand-file-name "Resources" rt-contents))
+              (let ((built (lispm-package-build-macos
+                            (lispm-package-make-spec
+                             `(:name "IsolatedApp" :bundle-id "org.example.isolated"
+                               :entry r3-start :entry-file ,entry)
+                             tmp)
+                            :runtime rt-linked
+                            :output-dir (expand-file-name "out-iso" tmp)
+                            :sdk-dir lispm-package-test--repo
+                            :sign nil
+                            :compile-launcher nil)))
+                ;; Original external Resources/MacOS untouched.
+                (should-not (file-exists-p (expand-file-name "app" ext-res)))
+                (should (file-exists-p (expand-file-name "InfoPlist.strings" ext-lproj)))
+                ;; Staged Emacs binary is a regular executable copy (NOT a symlink), survives deleting ext-bin.
+                (let ((staged-bin (expand-file-name "Contents/MacOS/Emacs" built)))
+                  (should-not (file-symlink-p staged-bin))
+                  (should (file-executable-p staged-bin))
+                  (delete-file ext-bin)
+                  (should (file-exists-p staged-bin))))))
+          ;; 3. NFC vs NFD colliding resource filenames on macOS are rejected.
+          (when (eq system-type 'darwin)
+            (let ((f1 (expand-file-name "src1.txt" tmp))
+                  (f2 (expand-file-name "src2.txt" tmp))
+                  (nfc (concat "caf" (string #x00e9) ".txt"))
+                  (nfd (concat "cafe" (string #x0301) ".txt")))
+              (with-temp-file f1 (insert "1"))
+              (with-temp-file f2 (insert "2"))
+              (should-error
+               (lispm-package--stage-resources
+                (lispm-package-make-spec
+                 `(:name "NfcApp" :bundle-id "org.example.nfc" :entry foo
+                   :resources ((,f1 . ,nfc) (,f2 . ,nfd)))
+                 tmp)
+                (expand-file-name "res-nfc" tmp))
+               :type 'lispm-package-validation-error))))
+      (delete-directory tmp t))))
+
 (provide 'lispm-package-test)
 ;;; lispm-package-test.el ends here

@@ -75,7 +75,7 @@
   history forward-stack
   split side-buffers
   size-hook select-hook
-  state-file state-load-failed
+  state-file state-load-failed last-saved-state
   dirty active rendering closed)
 
 (defvar-local lispm-kit-app--current nil
@@ -263,39 +263,54 @@ existed but could not be read or migrated."
   (car (lispm-kit-app--load-state-result
         spec (lispm-kit-app--resolve-state-file spec))))
 
+(defun lispm-kit-app--state-modified-p (app)
+  "Return non-nil when APP state differs from its last loaded or saved snapshot."
+  (or (lispm-kit-app-instance-dirty app)
+      (not (equal (lispm-kit-app-state app)
+                  (lispm-kit-app-instance-last-saved-state app)))))
+
 (defun lispm-kit-app--auto-save-p (app)
   "Return non-nil when APP should automatically persist state on close/exit."
   (and (lispm-kit-app-instance-p app)
-       (lispm-kit-app-instance-dirty app)
+       (lispm-kit-app--state-modified-p app)
        (not (lispm-kit-app-instance-state-load-failed app))
        (stringp (lispm-kit-app-instance-state-file app))))
 
 (defun lispm-kit-app-save-state (app)
   "Atomically persist APP store snapshot and `:state-version' to `:state-file'."
   (when (lispm-kit-app-instance-p app)
-    (when-let* ((file (lispm-kit-app-instance-state-file app)))
-      (let* ((dir (file-name-directory file))
-             (payload (list :version (lispm-kit-app-spec-state-version
-                                      (lispm-kit-app-instance-spec app))
-                            :state (lispm-kit-app-state app)))
-             (tmp nil))
-        (when (and dir (not (file-directory-p dir)))
-          (make-directory dir t))
-        (setq tmp (make-temp-file (concat file ".tmp.")))
-        (unwind-protect
-            (progn
-              (with-temp-file tmp
-                (let ((print-level nil)
-                      (print-length nil)
-                      (print-circle nil))
-                  (prin1 payload (current-buffer))
-                  (insert "\n")))
-              (rename-file tmp file t)
-              (setf (lispm-kit-app-instance-state-load-failed app) nil
-                    (lispm-kit-app-instance-dirty app) nil)
-              file)
-          (when (and tmp (file-exists-p tmp))
-            (ignore-errors (delete-file tmp))))))))
+    (let* ((buf (lispm-kit-app-instance-buffer app))
+           (spec (lispm-kit-app-instance-spec app))
+           (file (or (lispm-kit-app-instance-state-file app)
+                     (if (buffer-live-p buf)
+                         (with-current-buffer buf
+                           (lispm-kit-app--resolve-state-file spec))
+                       (lispm-kit-app--resolve-state-file spec)))))
+      (when file
+        (let* ((dir (file-name-directory file))
+               (snapshot (lispm-kit-app-state app))
+               (payload (list :version (lispm-kit-app-spec-state-version spec)
+                              :state snapshot))
+               (tmp nil))
+          (when (and dir (not (file-directory-p dir)))
+            (make-directory dir t))
+          (setq tmp (make-temp-file (concat file ".tmp.")))
+          (unwind-protect
+              (progn
+                (with-temp-file tmp
+                  (let ((print-level nil)
+                        (print-length nil)
+                        (print-circle nil))
+                    (prin1 payload (current-buffer))
+                    (insert "\n")))
+                (rename-file tmp file t)
+                (setf (lispm-kit-app-instance-state-file app) file
+                      (lispm-kit-app-instance-last-saved-state app) (copy-tree snapshot)
+                      (lispm-kit-app-instance-state-load-failed app) nil
+                      (lispm-kit-app-instance-dirty app) nil)
+                file)
+            (when (and tmp (file-exists-p tmp))
+              (ignore-errors (delete-file tmp)))))))))
 
 ;;;; Store State & Navigation
 
@@ -620,10 +635,10 @@ existed but could not be read or migrated."
           existing)
       (let ((launch-dir default-directory))
         (with-current-buffer buf
+          (setq default-directory launch-dir)
           (funcall (lispm-kit-app-spec-mode spec))
           (let* ((scope (lispm-ui-scope-create))
-                 (launch-state-file
-                  (lispm-kit-app--resolve-state-file spec launch-dir))
+                 (launch-state-file (lispm-kit-app--resolve-state-file spec))
                  (loaded (lispm-kit-app--load-state-result spec launch-state-file))
                  (init-state (car loaded))
                  (load-failed (cdr loaded))
@@ -640,6 +655,7 @@ existed but could not be read or migrated."
                        :rev-signal rev
                        :state-file launch-state-file
                        :state-load-failed load-failed
+                       :last-saved-state (copy-tree init-state)
                        :history (when r-id (list (list :route r-id :params params :label r-lbl)))
                        :split (lispm-ui-split-create :main-window (selected-window)))))
             (setq lispm-ui-view-scope scope

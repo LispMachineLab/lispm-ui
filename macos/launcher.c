@@ -10,9 +10,10 @@
    At launch time, this executable resolves its own location via
    _NSGetExecutablePath so the .app bundle can be moved anywhere, including
    paths containing spaces.  It strips inherited Emacs search-path variables,
-   exports bundle-relative paths, and execs the bundled Emacs with
-   --no-site-file, --no-site-lisp, and --init-directory pointing inside the
-   bundle so macOS preserves the app's process identity and icon.  */
+   exports bundle-relative paths, and execs the bundled Emacs with -Q and
+   explicit -l arguments for the bundled early-init.el and init.el so user
+   init files (including ~/.emacs) are never consulted while macOS preserves
+   the app's process identity and icon.  */
 
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -40,9 +41,9 @@ main (int argc, char *argv[])
   char contents[PATH_MAX];
   char emacs_path[PATH_MAX];
   char app_root[PATH_MAX];
-  char init_dir[PATH_MAX];
+  char early_init[PATH_MAX];
+  char init_file[PATH_MAX];
   char resources_dir[PATH_MAX];
-  char init_opt[PATH_MAX + sizeof "--init-directory="];
   uint32_t size = sizeof self;
   char *slash;
   char **arguments;
@@ -84,22 +85,17 @@ main (int argc, char *argv[])
     }
 
   if (join_path (app_root, sizeof app_root, contents, "Resources/app") != 0
-      || join_path (init_dir, sizeof init_dir, app_root, "init") != 0
+      || join_path (early_init, sizeof early_init, app_root, "init/early-init.el") != 0
+      || join_path (init_file, sizeof init_file, app_root, "init/init.el") != 0
       || join_path (resources_dir, sizeof resources_dir, app_root, "resources") != 0)
     {
       fputs ("lispm-app: bundle resource path is too long\n", stderr);
       return 1;
     }
 
-  if (snprintf (init_opt, sizeof init_opt, "--init-directory=%s", init_dir)
-      >= (int) sizeof init_opt)
-    {
-      fputs ("lispm-app: init-directory option is too long\n", stderr);
-      return 1;
-    }
-
   /* Isolate from any host Emacs environment variables. */
   unsetenv ("EMACSLOADPATH");
+  unsetenv ("EMACSNATIVELOADPATH");
   unsetenv ("EMACSDATA");
   unsetenv ("EMACSDOC");
   unsetenv ("EMACSPATH");
@@ -109,7 +105,7 @@ main (int argc, char *argv[])
   if (LISPM_APP_BUNDLE_ID[0] != '\0')
     setenv ("LISPM_APP_BUNDLE_ID", LISPM_APP_BUNDLE_ID, 1);
 
-  arguments = calloc ((size_t) argc + 4, sizeof *arguments);
+  arguments = calloc ((size_t) argc + 6, sizeof *arguments);
   if (arguments == NULL)
     {
       fputs ("lispm-app: out of memory\n", stderr);
@@ -117,12 +113,14 @@ main (int argc, char *argv[])
     }
 
   arguments[0] = emacs_path;
-  arguments[1] = "--no-site-file";
-  arguments[2] = "--no-site-lisp";
-  arguments[3] = init_opt;
+  arguments[1] = "-Q";
+  arguments[2] = "-l";
+  arguments[3] = early_init;
+  arguments[4] = "-l";
+  arguments[5] = init_file;
   for (i = 1; i < argc; i++)
-    arguments[i + 3] = argv[i];
-  arguments[argc + 3] = NULL;
+    arguments[i + 5] = argv[i];
+  arguments[argc + 5] = NULL;
 
   execv (emacs_path, arguments);
   perror ("lispm-app: cannot execute bundled Emacs");

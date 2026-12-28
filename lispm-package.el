@@ -297,8 +297,9 @@ Signal `lispm-package-missing-asset-error' naming every missing item."
 
 (defun lispm-package-validate-runtime (runtime)
   "Verify that RUNTIME is a compatible macOS Emacs.app bundle.
-Signal `lispm-package-runtime-error' when required pieces are missing
-or the Emacs version is older than `lispm-package-minimum-emacs-version'."
+Signal `lispm-package-runtime-error' when required pieces are missing,
+the Emacs binary is not a regular executable, or the Emacs version cannot
+be confirmed to meet `lispm-package-minimum-emacs-version'."
   (let* ((root (and (stringp runtime) (expand-file-name runtime)))
          (emacs-bin (and root (expand-file-name "Contents/MacOS/Emacs" root)))
          (plist (and root (expand-file-name "Contents/Info.plist" root)))
@@ -317,7 +318,17 @@ or the Emacs version is older than `lispm-package-minimum-emacs-version'."
         (signal 'lispm-package-runtime-error
                 (list (format "Incomplete Emacs.app runtime at %s; missing: %s"
                               root (string-join missing ", "))))))
-    (when-let* ((ver (lispm-package--probe-runtime-version emacs-bin plist)))
+    (unless (file-regular-p emacs-bin)
+      (signal 'lispm-package-runtime-error
+              (list (format "Emacs binary is not a regular file: %s" emacs-bin))))
+    (when (and (not (eq system-type 'windows-nt))
+               (not (file-executable-p emacs-bin)))
+      (signal 'lispm-package-runtime-error
+              (list (format "Emacs binary is not executable: %s" emacs-bin))))
+    (let ((ver (lispm-package--probe-runtime-version emacs-bin plist)))
+      (unless ver
+        (signal 'lispm-package-runtime-error
+                (list (format "Cannot determine Emacs version for runtime: %s" root))))
       (when (version< ver lispm-package-minimum-emacs-version)
         (signal 'lispm-package-runtime-error
                 (list (format "Emacs runtime %s is version %s; requires %s or newer"
@@ -339,7 +350,11 @@ or the Emacs version is older than `lispm-package-minimum-emacs-version'."
      "      frame-inhibit-implied-resize t)\n\n"
      "(push '(tool-bar-lines . 0) default-frame-alist)\n"
      "(push '(vertical-scroll-bars . nil) default-frame-alist)\n"
-     (format "(push '(title . %S) default-frame-alist)\n\n" title)
+     (format "(push '(title . %S) default-frame-alist)\n" title)
+     "(unless noninteractive\n"
+     "  (when (fboundp 'tool-bar-mode) (tool-bar-mode -1))\n"
+     "  (when (fboundp 'scroll-bar-mode) (scroll-bar-mode -1))\n"
+     (format "  (modify-frame-parameters nil (list (cons 'title %S))))\n\n" title)
      "(let* ((init-dir (file-name-directory (or load-file-name buffer-file-name)))\n"
      "       (app-root (file-name-directory (directory-file-name init-dir)))\n"
      "       (lisp-root (expand-file-name \"lisp\" app-root))\n"
@@ -412,8 +427,18 @@ or the Emacs version is older than `lispm-package-minimum-emacs-version'."
        "")
      (mapconcat
       (lambda (rel)
-        (format "  (load (expand-file-name %S (expand-file-name \"lisp/app\" app-root)) nil 'nomessage)\n"
-                rel))
+        (concat
+         (format "  (let* ((target (expand-file-name %S (expand-file-name \"lisp/app\" app-root)))\n"
+                 rel)
+         "         (true-stem (file-name-sans-extension (file-truename target)))\n"
+         "         (already-loaded\n"
+         "          (cl-some (lambda (entry)\n"
+         "                     (and (stringp (car entry))\n"
+         "                          (equal (file-name-sans-extension (file-truename (car entry)))\n"
+         "                                 true-stem)))\n"
+         "                   load-history)))\n"
+         "    (unless already-loaded\n"
+         "      (load target nil 'nomessage)))\n"))
       load-files "")
      ")\n\n"
      "(defun lispm-app--launch-standalone ()\n"
@@ -526,14 +551,53 @@ Signal `lispm-package-build-error' on non-zero exit or spawn failure."
                               description status
                               (string-trim (buffer-string)))))))))
 
+(defun lispm-package--case-insensitive-dir-p (dir)
+  "Return non-nil when DIR resides on a case-insensitive filesystem."
+  (if (not (and (stringp dir) (file-directory-p dir)))
+      (memq system-type '(darwin windows-nt))
+    (let ((probe (make-temp-file (expand-file-name ".lispm-case-" dir))))
+      (unwind-protect
+          (let* ((leaf (file-name-nondirectory probe))
+                 (swapped (if (equal leaf (upcase leaf))
+                              (downcase leaf)
+                            (upcase leaf))))
+            (and (not (equal leaf swapped))
+                 (file-exists-p (expand-file-name swapped dir))))
+        (ignore-errors (delete-file probe))))))
+
+(defun lispm-package--collision-key (path case-insensitive)
+  "Normalize relative destination PATH for collision detection.
+Fold case when CASE-INSENSITIVE is non-nil."
+  (let ((norm (replace-regexp-in-string "\\\\" "/" path)))
+    (if case-insensitive (downcase norm) norm)))
+
+(defun lispm-package--copy-tree-deref (source dest &optional visited)
+  "Copy SOURCE to DEST, dereferencing symlinks and rejecting dangling links.
+VISITED tracks active directory truenames to prevent symlink cycles."
+  (let* ((is-link (file-symlink-p source))
+         (target (if is-link (file-truename source) source)))
+    (when (and is-link (not (file-exists-p target)))
+      (signal 'lispm-package-missing-asset-error
+              (list (format "Unresolved symbolic link %s -> %s" source is-link))))
+    (let ((parent (file-name-directory (directory-file-name dest))))
+      (when (and parent (not (file-directory-p parent)))
+        (make-directory parent t)))
+    (if (file-directory-p target)
+        (let ((true-dir (file-truename target)))
+          (when (member true-dir visited)
+            (signal 'lispm-package-validation-error
+                    (list (format "Cyclic symbolic link detected at %s" source))))
+          (make-directory dest t)
+          (dolist (child (directory-files target nil directory-files-no-dot-files-regexp))
+            (lispm-package--copy-tree-deref
+             (expand-file-name child target)
+             (expand-file-name child dest)
+             (cons true-dir visited))))
+      (copy-file target dest t t t))))
+
 (defun lispm-package--copy-entry (source dest)
-  "Copy file or directory SOURCE to DEST, creating parent directories."
-  (let ((parent (file-name-directory (directory-file-name dest))))
-    (when (and parent (not (file-directory-p parent)))
-      (make-directory parent t)))
-  (if (file-directory-p source)
-      (copy-directory source dest t t nil)
-    (copy-file source dest t t t)))
+  "Copy file or directory SOURCE to DEST, dereferencing symlinks."
+  (lispm-package--copy-tree-deref source dest nil))
 
 (defun lispm-package--copy-runtime (runtime staged-app)
   "Copy Emacs RUNTIME bundle into STAGED-APP preserving symlinks and modes."
@@ -562,6 +626,7 @@ Signal `lispm-package-build-error' on non-zero exit or spawn failure."
 Return a list of relative `.el' file paths to load in order."
   (make-directory app-lisp-dir t)
   (let* ((base (lispm-package-spec-base-dir spec))
+         (ci (lispm-package--case-insensitive-dir-p app-lisp-dir))
          (sources (delq nil
                         (cons (lispm-package-spec-entry-file spec)
                               (lispm-package-spec-files spec))))
@@ -571,14 +636,15 @@ Return a list of relative `.el' file paths to load in order."
     (dolist (raw sources)
       (let* ((src (lispm-package--resolve-path raw base))
              (leaf (file-name-nondirectory (directory-file-name src)))
+             (key (lispm-package--collision-key leaf ci))
              (dest (expand-file-name leaf app-lisp-dir)))
         (unless (gethash src seen-src)
-          (when-let* ((prev (gethash leaf seen-leaf)))
+          (when-let* ((prev (gethash key seen-leaf)))
             (signal 'lispm-package-validation-error
                     (list (format "Duplicate app file name %S (%s vs %s)"
                                   leaf prev src))))
           (puthash src t seen-src)
-          (puthash leaf src seen-leaf)
+          (puthash key src seen-leaf)
           (lispm-package--copy-entry src dest)
           (when (and (not (file-directory-p src))
                      (string-suffix-p ".el" leaf))
@@ -589,28 +655,49 @@ Return a list of relative `.el' file paths to load in order."
   "Copy declared `:dependencies' from SPEC into DEPS-DIR."
   (make-directory deps-dir t)
   (let ((base (lispm-package-spec-base-dir spec))
+        (ci (lispm-package--case-insensitive-dir-p deps-dir))
         (seen-src (make-hash-table :test #'equal))
         (seen-leaf (make-hash-table :test #'equal)))
     (dolist (raw (lispm-package-spec-dependencies spec))
       (let* ((src (lispm-package--resolve-path raw base))
-             (leaf (file-name-nondirectory (directory-file-name src))))
+             (leaf (file-name-nondirectory (directory-file-name src)))
+             (key (lispm-package--collision-key leaf ci)))
         (unless (gethash src seen-src)
-          (when-let* ((prev (gethash leaf seen-leaf)))
+          (when-let* ((prev (gethash key seen-leaf)))
             (signal 'lispm-package-validation-error
                     (list (format "Duplicate dependency name %S (%s vs %s)"
                                   leaf prev src))))
           (puthash src t seen-src)
-          (puthash leaf src seen-leaf)
+          (puthash key src seen-leaf)
           (lispm-package--copy-entry src (expand-file-name leaf deps-dir)))))))
 
 (defun lispm-package--stage-resources (spec resources-dir)
   "Copy declared `:resources' from SPEC into RESOURCES-DIR."
   (make-directory resources-dir t)
-  (let ((base (lispm-package-spec-base-dir spec)))
+  (let ((base (lispm-package-spec-base-dir spec))
+        (ci (lispm-package--case-insensitive-dir-p resources-dir))
+        (seen-dest (make-hash-table :test #'equal)))
     (dolist (pair (lispm-package-spec-resources spec))
-      (let ((src (lispm-package--resolve-path (car pair) base))
-            (dest (expand-file-name (cdr pair) resources-dir)))
+      (let* ((src (lispm-package--resolve-path (car pair) base))
+             (rel (cdr pair))
+             (key (lispm-package--collision-key rel ci))
+             (dest (expand-file-name rel resources-dir)))
+        (when-let* ((prev (gethash key seen-dest)))
+          (signal 'lispm-package-validation-error
+                  (list (format "Duplicate resource destination %S (%s vs %s)"
+                                rel prev src))))
+        (puthash key src seen-dest)
         (lispm-package--copy-entry src dest)))))
+
+(defun lispm-package--clean-localized-plists (contents-dir)
+  "Remove runtime `InfoPlist.strings' under CONTENTS-DIR so `Info.plist' wins."
+  (let ((res-dir (expand-file-name "Resources" contents-dir)))
+    (when (file-directory-p res-dir)
+      (dolist (lproj (directory-files res-dir t "\\.lproj\\'"))
+        (when (file-directory-p lproj)
+          (let ((strings (expand-file-name "InfoPlist.strings" lproj)))
+            (when (file-exists-p strings)
+              (delete-file strings))))))))
 
 (defun lispm-package--compile-launcher (spec sdk-dir staged-app)
   "Compile `macos/launcher.c' from SDK-DIR into STAGED-APP for SPEC."
@@ -699,6 +786,7 @@ COMPILE-LAUNCHER and SIGN control native launcher compilation and signing."
                    t)))
     (lispm-package--update-info-plist
      (expand-file-name "Info.plist" contents) spec)
+    (lispm-package--clean-localized-plists contents)
     (when compile-launcher
       (lispm-package--compile-launcher spec sdk-dir staged-app))
     (when (eq sign 'adhoc)

@@ -80,10 +80,11 @@ certificate in a separate release step.
 
 The compiled native launcher (=macos/launcher.c=) resolves its own path via
 =_NSGetExecutablePath= so the finished =.app= can be moved anywhere, including
-directories containing spaces. It clears host =EMACSLOADPATH=, =EMACSDATA=,
-=EMACSDOC=, and =EMACSPATH=, then executes the bundled Emacs with
-=--no-site-file=, =--no-site-lisp=, and
-=--init-directory=<App>.app/Contents/Resources/app/init=.
+directories containing spaces. It clears host =EMACSLOADPATH=,
+=EMACSNATIVELOADPATH=, =EMACSDATA=, =EMACSDOC=, and =EMACSPATH=, then executes
+the bundled Emacs with =-Q -l <App>.app/Contents/Resources/app/init/early-init.el
+-l <App>.app/Contents/Resources/app/init/init.el= so user init files
+(including =~/.emacs=) are never consulted.
 
 Inside the running app:
 
@@ -141,9 +142,12 @@ IDENTITY="Developer ID Application: Your Name (TEAMID)"
 ENTITLEMENTS="entitlements.plist"
 BUNDLE_ID="org.lispmachinelab.hello-counter"
 
-# Sign dylibs and helper binaries inside Frameworks, bin, and libexec.
-find "$APP/Contents/Frameworks" "$APP/Contents/MacOS/bin" "$APP/Contents/MacOS/libexec" \
-  -type f \( -name '*.dylib' -o -name '*.so' -o -perm -111 \) 2>/dev/null | \
+# Sign dylibs, native-compiled .eln libraries, and helper binaries inside
+# Frameworks, native-lisp, Resources, bin, and libexec.
+find "$APP/Contents/Frameworks" "$APP/Contents/native-lisp" \
+  "$APP/Contents/Resources" "$APP/Contents/MacOS/bin" \
+  "$APP/Contents/MacOS/libexec" \
+  -type f \( -name '*.dylib' -o -name '*.so' -o -name '*.eln' -o -perm -111 \) 2>/dev/null | \
 while IFS= read -r bin; do
   codesign --force --options runtime --timestamp --sign "$IDENTITY" "$bin"
 done

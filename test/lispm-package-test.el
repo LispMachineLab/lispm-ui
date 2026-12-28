@@ -28,12 +28,19 @@
   (let* ((app (expand-file-name "Emacs.app" parent))
          (contents (expand-file-name "Contents" app))
          (macos (expand-file-name "MacOS" contents))
+         (emacs-bin (expand-file-name "Emacs" macos))
          (lisp (expand-file-name "Resources/lisp" contents))
+         (lproj (expand-file-name "Resources/English.lproj" contents))
          (ver (or version "31.1")))
     (make-directory macos t)
     (make-directory lisp t)
-    (with-temp-file (expand-file-name "Emacs" macos)
+    (make-directory lproj t)
+    (with-temp-file emacs-bin
       (insert "#!/bin/sh\nexit 0\n"))
+    (unless (eq system-type 'windows-nt)
+      (set-file-modes emacs-bin #o755))
+    (with-temp-file (expand-file-name "InfoPlist.strings" lproj)
+      (insert "CFBundleName = \"Emacs\";\nCFBundleShortVersionString = \"31.1\";\n"))
     (with-temp-file (expand-file-name "Info.plist" contents)
       (insert "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
               "<plist version=\"1.0\">\n"
@@ -399,6 +406,264 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
             (should-error (lispm-package--stage-app-files spec dest)
                           :type 'lispm-package-validation-error)))
       (delete-directory tmp t))))
+
+(ert-deftest lispm-package-kit-app-exit-preserves-project-and-failed-migration ()
+  "Exit hook saves to the launch directory and preserves failed-migration state."
+  (let* ((tmp (make-temp-file "lispm-pkg-exit-" t))
+         (dir-a (file-name-as-directory (expand-file-name "project-a" tmp)))
+         (dir-b (file-name-as-directory (expand-file-name "project-b" tmp)))
+         (state-a (expand-file-name "state.eld" dir-a))
+         (state-b (expand-file-name "state.eld" dir-b))
+         (mig-dir (file-name-as-directory (expand-file-name "mig" tmp)))
+         (mig-file (expand-file-name "mig.eld" mig-dir))
+         (app-a nil)
+         (app-mig nil)
+         (other-buf nil))
+    (unwind-protect
+        (progn
+          (make-directory dir-a t)
+          (make-directory dir-b t)
+          (make-directory mig-dir t)
+          (with-temp-file state-a (insert "(:version 1 :state (:count 8))\n"))
+          (with-temp-file state-b (insert "(:version 1 :state (:count 18))\n"))
+          (with-temp-file mig-file (insert "(:version 1 :state (:count 27))\n"))
+          (lispm-kit-app-register
+           'lispm-pkg-test-rel-app 'lispm-ui-view-mode
+           :title "Rel State Test"
+           :state-file "state.eld"
+           :initial-state '(:count 0)
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (lispm-kit-app-register
+           'lispm-pkg-test-mig-app 'lispm-ui-view-mode
+           :title "Mig State Test"
+           :state-file mig-file
+           :state-version 2
+           :migrate (lambda (_v _s) (error "boom"))
+           :initial-state '(:count 0)
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          ;; Launch in dir-a, mutate 8 -> 42, switch to buffer in dir-b, exit.
+          (let ((default-directory dir-a))
+            (setq app-a (lispm-kit-app-launch 'lispm-pkg-test-rel-app))
+            (should (= (plist-get (lispm-kit-app-state app-a) :count) 8))
+            (lispm-kit-app-dispatch app-a (lambda (s) (plist-put s :count 42))))
+          (setq other-buf (generate-new-buffer "*other-project*"))
+          (with-current-buffer other-buf
+            (setq default-directory dir-b)
+            (lispm-kit-app--save-all-on-exit))
+          (let ((a-data (with-temp-buffer (insert-file-contents state-a) (read (current-buffer))))
+                (b-data (with-temp-buffer (insert-file-contents state-b) (read (current-buffer)))))
+            (should (= (plist-get (plist-get a-data :state) :count) 42))
+            (should (= (plist-get (plist-get b-data :state) :count) 18)))
+          ;; Failed migration falls back to defaults and preserves original v1 file on exit.
+          (setq app-mig (lispm-kit-app-launch 'lispm-pkg-test-mig-app))
+          (should (= (plist-get (lispm-kit-app-state app-mig) :count) 0))
+          (should-not (lispm-kit-app-instance-dirty app-mig))
+          (lispm-kit-app--save-all-on-exit)
+          (kill-buffer (lispm-kit-app-instance-buffer app-mig))
+          (setq app-mig nil)
+          (let ((m-data (with-temp-buffer (insert-file-contents mig-file) (read (current-buffer)))))
+            (should (= (plist-get m-data :version) 1))
+            (should (= (plist-get (plist-get m-data :state) :count) 27))))
+      (when (and app-a (buffer-live-p (lispm-kit-app-instance-buffer app-a)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-a)))
+      (when (and app-mig (buffer-live-p (lispm-kit-app-instance-buffer app-mig)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-mig)))
+      (when (buffer-live-p other-buf) (kill-buffer other-buf))
+      (remhash 'lispm-pkg-test-rel-app lispm-kit-app--registry)
+      (remhash 'lispm-pkg-test-mig-app lispm-kit-app--registry)
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-package-p2-runtime-loading-collisions-symlinks-and-lproj ()
+  "Verify non-exec runtime rejection, single-load helpers, collisions, symlinks, and lproj cleanup."
+  (let* ((tmp (make-temp-file "lispm-pkg-p2-" t))
+         (runtime (lispm-package-test--make-mock-runtime tmp "31.1"))
+         (out-dir (expand-file-name "out" tmp))
+         (home (expand-file-name "home" tmp))
+         (state (expand-file-name "state" tmp)))
+    (unwind-protect
+        (progn
+          (make-directory home t)
+          ;; 1. Non-executable Emacs binary rejected on POSIX.
+          (unless (eq system-type 'windows-nt)
+            (let ((bad-rt (lispm-package-test--make-mock-runtime
+                           (expand-file-name "noexec" tmp) "31.1")))
+              (set-file-modes (expand-file-name "Contents/MacOS/Emacs" bad-rt) #o644)
+              (should-error (lispm-package-validate-runtime bad-rt)
+                            :type 'lispm-package-runtime-error)))
+          ;; 2. Helper required by entry-file AND listed in :files runs top-level once.
+          (let ((helper (expand-file-name "once-helper.el" tmp))
+                (entry (expand-file-name "once-entry.el" tmp))
+                (ed-dir (expand-file-name "editions" tmp))
+                (ext-dir (expand-file-name "external-texts" tmp)))
+            (make-directory ed-dir t)
+            (make-directory ext-dir t)
+            (with-temp-file (expand-file-name "en.txt" ext-dir)
+              (insert "World is all that is the case.\n"))
+            (if (eq system-type 'windows-nt)
+                (copy-file (expand-file-name "en.txt" ext-dir)
+                           (expand-file-name "en.txt" ed-dir))
+              (make-symbolic-link (expand-file-name "en.txt" ext-dir)
+                                  (expand-file-name "en.txt" ed-dir)))
+            (with-temp-file helper
+              (insert ";;; once-helper.el --- Helper -*- lexical-binding: t; -*-\n"
+                      "(defvar once-helper-loads 0)\n"
+                      "(setq once-helper-loads (1+ once-helper-loads))\n"
+                      "(provide 'once-helper)\n"))
+            (with-temp-file entry
+              (insert ";;; once-entry.el --- Entry -*- lexical-binding: t; -*-\n"
+                      "(require 'once-helper)\n"
+                      "(defun once-entry-start () (interactive) nil)\n"
+                      "(provide 'once-entry)\n"))
+            (let* ((spec (lispm-package-make-spec
+                          `(:name "Once App"
+                            :bundle-id "org.lispmachinelab.once-app"
+                            :entry once-entry-start
+                            :entry-file ,entry
+                            :files (,helper)
+                            :resources (,ed-dir))
+                          tmp))
+                   (built (lispm-package-build-macos
+                           spec
+                           :runtime runtime
+                           :output-dir out-dir
+                           :sdk-dir lispm-package-test--repo
+                           :sign nil
+                           :compile-launcher nil)))
+              ;; Localized InfoPlist.strings removed.
+              (should-not (file-exists-p
+                           (expand-file-name "Contents/Resources/English.lproj/InfoPlist.strings"
+                                             built)))
+              ;; Delete original external target to prove symlink was dereferenced.
+              (delete-directory ext-dir t)
+              (let ((res (lispm-package-test--run-bundled-emacs
+                          built home state
+                          (prin1-to-string
+                           '(let ((txt (with-temp-buffer
+                                         (insert-file-contents
+                                          (lispm-kit-app-resource-file "editions/en.txt"))
+                                         (string-trim (buffer-string)))))
+                              (princ (format "LOADS=%d|TXT=%s\n" once-helper-loads txt)))))))
+                (should (eql (car res) 0))
+                (should (string-match-p "LOADS=1|TXT=World is all that is the case\\." (cdr res))))))
+          ;; 3. Resource destination collisions rejected.
+          (let ((r1 (expand-file-name "r1/text.txt" tmp))
+                (r2 (expand-file-name "r2/text.txt" tmp)))
+            (make-directory (file-name-directory r1) t)
+            (make-directory (file-name-directory r2) t)
+            (with-temp-file r1 (insert "1"))
+            (with-temp-file r2 (insert "2"))
+            (let ((spec (lispm-package-make-spec
+                         `(:name "ResDup" :bundle-id "org.example.resdup"
+                           :entry foo :resources (,r1 ,r2))
+                         tmp)))
+              (should-error (lispm-package--stage-resources spec (expand-file-name "rdest" tmp))
+                            :type 'lispm-package-validation-error)))
+          ;; 4. Dangling symlink inside resource directory fails with missing-asset error.
+          (unless (eq system-type 'windows-nt)
+            (let ((dangling-dir (expand-file-name "dangling" tmp)))
+              (make-directory dangling-dir t)
+              (make-symbolic-link "/nonexistent/target/file.txt"
+                                  (expand-file-name "broken.txt" dangling-dir))
+              (should-error
+               (lispm-package--copy-entry dangling-dir (expand-file-name "dcopy" tmp))
+               :type 'lispm-package-missing-asset-error))))
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-package-native-launcher-ignores-dot-emacs-and-native-load-path ()
+  "Compiled macOS launcher ignores ~/.emacs and clears EMACSNATIVELOADPATH."
+  (let* ((emacs-exe (expand-file-name invocation-name invocation-directory))
+         (emacs-contents (expand-file-name ".." invocation-directory))
+         (real-lisp (expand-file-name "Resources/lisp" emacs-contents))
+         (real-etc (expand-file-name "Resources/etc" emacs-contents)))
+    (skip-unless (and (eq system-type 'darwin)
+                      (or (executable-find "cc") (executable-find "clang"))
+                      (file-directory-p real-lisp)
+                      (file-directory-p real-etc)))
+    (let* ((tmp (make-temp-file "lispm-pkg-native-" t))
+           (runtime (lispm-package-test--make-mock-runtime tmp "31.1"))
+           (out-dir (expand-file-name "dist" tmp))
+           (clean-home (expand-file-name "clean home" tmp))
+           (fixture (expand-file-name "fx.txt" tmp)))
+      (unwind-protect
+          (progn
+            ;; Point mock runtime's Emacs, lisp, and etc at the running Emacs.app.
+            (delete-file (expand-file-name "Contents/MacOS/Emacs" runtime))
+            (make-symbolic-link emacs-exe (expand-file-name "Contents/MacOS/Emacs" runtime))
+            (when (file-directory-p (expand-file-name "libexec" invocation-directory))
+              (make-symbolic-link (expand-file-name "libexec" invocation-directory)
+                                  (expand-file-name "Contents/MacOS/libexec" runtime)))
+            (delete-directory (expand-file-name "Contents/Resources/lisp" runtime) t)
+            (make-symbolic-link real-lisp (expand-file-name "Contents/Resources/lisp" runtime))
+            (make-symbolic-link real-etc (expand-file-name "Contents/Resources/etc" runtime))
+            (when (file-directory-p (expand-file-name "Frameworks" emacs-contents))
+              (make-symbolic-link (expand-file-name "Frameworks" emacs-contents)
+                                  (expand-file-name "Contents/Frameworks" runtime)))
+            (with-temp-file fixture (insert "Native launcher fixture\n"))
+            (make-directory clean-home t)
+            ;; Poison ~/.emacs so any user init lookup fails loudly.
+            (with-temp-file (expand-file-name ".emacs" clean-home)
+              (insert "(error \"USER DOT-EMACS SHOULD NEVER RUN\")\n"))
+            (let* ((spec (lispm-package-make-spec
+                          `(:name "Native Counter"
+                            :bundle-id "org.lispmachinelab.native-counter"
+                            :entry lispm-ui-example-counter
+                            :entry-file ,(expand-file-name "examples/hello-counter.el"
+                                                           lispm-package-test--repo)
+                            :resources ((,fixture . "fx.txt"))
+                            :look classic)
+                          tmp))
+                   (built (lispm-package-build-macos
+                           spec
+                           :runtime runtime
+                           :output-dir out-dir
+                           :sdk-dir lispm-package-test--repo
+                           :sign nil
+                           :compile-launcher t))
+                   (launcher (expand-file-name "Contents/MacOS/Native Counter" built))
+                   (out-file (expand-file-name "native-out.txt" tmp))
+                   (process-environment
+                    (append (list (concat "HOME=" clean-home)
+                                  "TERM=xterm-256color"
+                                  "EMACSLOADPATH=/nonexistent/host/lisp"
+                                  "EMACSNATIVELOADPATH=/nonexistent/host/eln")
+                            (seq-remove
+                             (lambda (e)
+                               (string-match-p
+                                "\\`\\(?:HOME\\|TERM\\|EMACSLOADPATH\\|EMACSNATIVELOADPATH\\)="
+                                e))
+                             process-environment)))
+                   (default-directory clean-home))
+              (let ((code (call-process
+                           "script" nil nil nil
+                           "-q" "/dev/null"
+                           launcher "-nw"
+                           "--eval"
+                           (prin1-to-string
+                            `(add-hook
+                              'emacs-startup-hook
+                              (lambda ()
+                                (let ((buf (get-buffer "*Counter*"))
+                                      (txt (with-temp-buffer
+                                             (insert-file-contents
+                                              (lispm-kit-app-resource-file "fx.txt"))
+                                             (string-trim (buffer-string)))))
+                                  (with-temp-file ,out-file
+                                    (insert (format "OK|buf=%S|native=%S|fx=%s\n"
+                                                    (and buf t)
+                                                    (getenv "EMACSNATIVELOADPATH")
+                                                    txt)))
+                                  (kill-emacs 0)))
+                              t)))))
+                (should (eql code 0))
+                (should (file-exists-p out-file))
+                (let ((res (with-temp-buffer
+                             (insert-file-contents out-file)
+                             (buffer-string))))
+                  (should (string-match-p "OK|buf=t|native=nil|fx=Native launcher fixture"
+                                          res))))))
+        (delete-directory tmp t)))))
 
 (provide 'lispm-package-test)
 ;;; lispm-package-test.el ends here

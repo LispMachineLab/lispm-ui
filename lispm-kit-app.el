@@ -75,6 +75,7 @@
   history forward-stack
   split side-buffers
   size-hook select-hook
+  state-file state-load-failed
   dirty active rendering closed)
 
 (defvar-local lispm-kit-app--current nil
@@ -222,14 +223,15 @@ FALLBACK-DIR (defaulting to `user-emacs-directory')."
              do (setq res (plist-put res k v)))
     res))
 
-(defun lispm-kit-app-load-state (spec)
-  "Load persisted `.eld' state for SPEC, running `:migrate' when needed."
+(defun lispm-kit-app--load-state-result (spec file)
+  "Load persisted `.eld' state for SPEC from FILE.
+Return a cons `(STATE . FAILED-P)' where FAILED-P is non-nil when FILE
+existed but could not be read or migrated."
   (let* ((base (copy-tree (or (lispm-kit-app-spec-initial-state spec) nil)))
-         (file (lispm-kit-app--resolve-state-file spec))
          (target-ver (lispm-kit-app-spec-state-version spec))
          (migrate (lispm-kit-app-spec-migrate spec)))
     (if (not (and file (file-readable-p file)))
-        base
+        (cons base nil)
       (condition-case err
           (let* ((data (with-temp-buffer
                          (insert-file-contents file)
@@ -241,38 +243,60 @@ FALLBACK-DIR (defaulting to `user-emacs-directory')."
                                (funcall migrate ver loaded)
                              loaded)))
             (if (listp migrated)
-                (lispm-kit-app--merge-plist base migrated)
-              base))
+                (cons (lispm-kit-app--merge-plist base migrated) nil)
+              (cons base t)))
         (error
          (message "lispm-kit-app: ignoring unreadable state %s (%S)" file err)
-         base)))))
+         (cons base t))))))
+
+(defun lispm-kit-app-load-state (spec)
+  "Load persisted `.eld' state for SPEC, running `:migrate' when needed."
+  (car (lispm-kit-app--load-state-result
+        spec (lispm-kit-app--resolve-state-file spec))))
+
+(defun lispm-kit-app--auto-save-p (app)
+  "Return non-nil when APP should automatically persist state on close/exit."
+  (and (lispm-kit-app-instance-p app)
+       (lispm-kit-app-instance-dirty app)
+       (not (lispm-kit-app-instance-state-load-failed app))
+       (or (lispm-kit-app-instance-state-file app)
+           (lispm-kit-app-spec-state-file
+            (lispm-kit-app-instance-spec app)))))
 
 (defun lispm-kit-app-save-state (app)
   "Atomically persist APP store snapshot and `:state-version' to `:state-file'."
   (when (lispm-kit-app-instance-p app)
-    (when-let* ((file (lispm-kit-app--resolve-state-file
-                       (lispm-kit-app-instance-spec app))))
-      (let* ((dir (file-name-directory file))
-             (payload (list :version (lispm-kit-app-spec-state-version
-                                      (lispm-kit-app-instance-spec app))
-                            :state (lispm-kit-app-state app)))
-             (tmp nil))
-        (when (and dir (not (file-directory-p dir)))
-          (make-directory dir t))
-        (setq tmp (make-temp-file (concat file ".tmp.")))
-        (unwind-protect
-            (progn
-              (with-temp-file tmp
-                (let ((print-level nil)
-                      (print-length nil)
-                      (print-circle nil))
-                  (prin1 payload (current-buffer))
-                  (insert "\n")))
-              (rename-file tmp file t)
-              (setf (lispm-kit-app-instance-dirty app) nil)
-              file)
-          (when (and tmp (file-exists-p tmp))
-            (ignore-errors (delete-file tmp))))))))
+    (let ((buf (lispm-kit-app-instance-buffer app)))
+      (when-let* ((file (or (lispm-kit-app-instance-state-file app)
+                            (if (buffer-live-p buf)
+                                (with-current-buffer buf
+                                  (lispm-kit-app--resolve-state-file
+                                   (lispm-kit-app-instance-spec app)))
+                              (lispm-kit-app--resolve-state-file
+                               (lispm-kit-app-instance-spec app))))))
+        (let* ((dir (file-name-directory file))
+               (payload (list :version (lispm-kit-app-spec-state-version
+                                        (lispm-kit-app-instance-spec app))
+                              :state (lispm-kit-app-state app)))
+               (tmp nil))
+          (when (and dir (not (file-directory-p dir)))
+            (make-directory dir t))
+          (setq tmp (make-temp-file (concat file ".tmp.")))
+          (unwind-protect
+              (progn
+                (with-temp-file tmp
+                  (let ((print-level nil)
+                        (print-length nil)
+                        (print-circle nil))
+                    (prin1 payload (current-buffer))
+                    (insert "\n")))
+                (rename-file tmp file t)
+                (setf (lispm-kit-app-instance-state-file app) file
+                      (lispm-kit-app-instance-state-load-failed app) nil
+                      (lispm-kit-app-instance-dirty app) nil)
+                file)
+            (when (and tmp (file-exists-p tmp))
+              (ignore-errors (delete-file tmp)))))))))
 
 ;;;; Store State & Navigation
 
@@ -428,7 +452,7 @@ FALLBACK-DIR (defaulting to `user-emacs-directory')."
     (when (lispm-kit-app-instance-select-hook app)
       (remove-hook 'window-selection-change-functions (lispm-kit-app-instance-select-hook app)))
     (let ((spec (lispm-kit-app-instance-spec app)))
-      (when (lispm-kit-app-spec-state-file spec)
+      (when (lispm-kit-app--auto-save-p app)
         (ignore-errors (lispm-kit-app-save-state app)))
       (when (functionp (lispm-kit-app-spec-on-unmount spec))
         (ignore-errors (funcall (lispm-kit-app-spec-on-unmount spec) app)))
@@ -595,34 +619,39 @@ FALLBACK-DIR (defaulting to `user-emacs-directory')."
           (when route (lispm-kit-app-navigate existing route params))
           (pop-to-buffer buf)
           existing)
-      (with-current-buffer buf
-        (funcall (lispm-kit-app-spec-mode spec))
-        (let* ((scope (lispm-ui-scope-create))
-               (init-state (lispm-kit-app-load-state spec))
-               (store (lispm-ui-with-scope scope (lispm-ui-store init-state)))
-               (rev (lispm-ui-with-scope scope (lispm-ui-signal 0)))
-               (r-id (or route (lispm-kit-app-spec-default-route spec)
-                         (car (car (lispm-kit-app-spec-routes spec)))))
-               (r-spec (and r-id (lispm-kit-app--route-spec spec r-id)))
-               (r-lbl (or (plist-get (cdr r-spec) :label)
-                          (and r-id (symbol-name r-id))
-                          "Home"))
-               (app (lispm-kit-app-instance--create
-                     :spec spec :buffer buf :store store :scope scope
-                     :rev-signal rev
-                     :history (when r-id (list (list :route r-id :params params :label r-lbl)))
-                     :split (lispm-ui-split-create :main-window (selected-window)))))
-          (setq lispm-ui-view-scope scope
-                lispm-kit-app--current app)
-          (lispm-kit-app--attach-hooks app buf spec)
-          (when (functionp (lispm-kit-app-spec-on-mount spec))
-            (funcall (lispm-kit-app-spec-on-mount spec) app))
-          (pop-to-buffer buf)
-          (when-let* ((w (get-buffer-window buf)))
-            (setf (lispm-ui-split-main-window (lispm-kit-app-instance-split app)) w
-                  (lispm-kit-app-instance-active app) t))
-          (lispm-kit-app-render app)
-          app)))))
+      (let ((launch-state-file (lispm-kit-app--resolve-state-file spec)))
+        (with-current-buffer buf
+          (funcall (lispm-kit-app-spec-mode spec))
+          (let* ((scope (lispm-ui-scope-create))
+                 (loaded (lispm-kit-app--load-state-result spec launch-state-file))
+                 (init-state (car loaded))
+                 (load-failed (cdr loaded))
+                 (store (lispm-ui-with-scope scope (lispm-ui-store init-state)))
+                 (rev (lispm-ui-with-scope scope (lispm-ui-signal 0)))
+                 (r-id (or route (lispm-kit-app-spec-default-route spec)
+                           (car (car (lispm-kit-app-spec-routes spec)))))
+                 (r-spec (and r-id (lispm-kit-app--route-spec spec r-id)))
+                 (r-lbl (or (plist-get (cdr r-spec) :label)
+                            (and r-id (symbol-name r-id))
+                            "Home"))
+                 (app (lispm-kit-app-instance--create
+                       :spec spec :buffer buf :store store :scope scope
+                       :rev-signal rev
+                       :state-file launch-state-file
+                       :state-load-failed load-failed
+                       :history (when r-id (list (list :route r-id :params params :label r-lbl)))
+                       :split (lispm-ui-split-create :main-window (selected-window)))))
+            (setq lispm-ui-view-scope scope
+                  lispm-kit-app--current app)
+            (lispm-kit-app--attach-hooks app buf spec)
+            (when (functionp (lispm-kit-app-spec-on-mount spec))
+              (funcall (lispm-kit-app-spec-on-mount spec) app))
+            (pop-to-buffer buf)
+            (when-let* ((w (get-buffer-window buf)))
+              (setf (lispm-ui-split-main-window (lispm-kit-app-instance-split app)) w
+                    (lispm-kit-app-instance-active app) t))
+            (lispm-kit-app-render app)
+            app))))))
 
 (defun lispm-kit-app-back-cmd ()
   "Navigate back inside the active LispM App buffer."
@@ -650,18 +679,18 @@ FALLBACK-DIR (defaulting to `user-emacs-directory')."
   (when lispm-kit-app--current (lispm-kit-app-open-palette lispm-kit-app--current)))
 
 (defun lispm-kit-app--save-all-on-exit ()
-  "Persist state for every live `lispm-kit-app' instance before Emacs exits."
+  "Persist state for every modified `lispm-kit-app' instance before Emacs exits."
   (dolist (buf (buffer-list))
     (when (buffer-live-p buf)
-      (let ((app (buffer-local-value 'lispm-kit-app--current buf)))
-        (when (and (lispm-kit-app-instance-p app)
-                   (not (lispm-kit-app-instance-closed app))
-                   (lispm-kit-app-spec-state-file
-                    (lispm-kit-app-instance-spec app)))
-          (condition-case err
-              (lispm-kit-app-save-state app)
-            (file-error
-             (message "lispm-kit-app: failed to save state on exit (%S)" err))))))))
+      (with-current-buffer buf
+        (let ((app lispm-kit-app--current))
+          (when (and (lispm-kit-app-instance-p app)
+                     (not (lispm-kit-app-instance-closed app))
+                     (lispm-kit-app--auto-save-p app))
+            (condition-case err
+                (lispm-kit-app-save-state app)
+              (file-error
+               (message "lispm-kit-app: failed to save state on exit (%S)" err)))))))))
 
 (add-hook 'kill-emacs-hook #'lispm-kit-app--save-all-on-exit)
 

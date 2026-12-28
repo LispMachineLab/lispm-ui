@@ -705,6 +705,24 @@ to `lispm-package--copy-tree-deref'."
   (lispm-package--copy-tree-deref
    source dest nil exclude-dirs seen-files root-dir case-insensitive label))
 
+(defun lispm-package--replace-symlink-with-target (path target)
+  "Replace symlink PATH with a dereferenced copy of TARGET, preserving modes."
+  (let* ((tmp-dir (make-temp-file
+                   (expand-file-name ".lispm-mat-" (file-name-directory path))
+                   t))
+         (tmp (expand-file-name (file-name-nondirectory path) tmp-dir)))
+    (unwind-protect
+        (progn
+          (lispm-package--copy-tree-deref target tmp)
+          (when (and (not (file-directory-p target))
+                     (not (eq system-type 'windows-nt)))
+            (when-let* ((modes (file-modes target)))
+              (set-file-modes tmp modes)))
+          (delete-file path)
+          (rename-file tmp path))
+      (when (file-directory-p tmp-dir)
+        (ignore-errors (delete-directory tmp-dir t))))))
+
 (defun lispm-package--materialize-if-external (path root)
   "Ensure PATH resolves inside ROOT by replacing external symlinks with copies."
   (when (or (file-exists-p path) (file-symlink-p path))
@@ -713,42 +731,36 @@ to `lispm-package--copy-tree-deref'."
            (inside (and (file-exists-p path)
                         (lispm-package--path-within-p path root ci))))
       (when (and link (not inside))
-        (let* ((target (file-truename path))
-               (tmp-dir (make-temp-file
-                         (expand-file-name ".lispm-mat-" (file-name-directory path))
-                         t))
-               (tmp (expand-file-name (file-name-nondirectory path) tmp-dir)))
-          (unwind-protect
-              (progn
-                (lispm-package--copy-tree-deref target tmp)
-                (when (and (not (file-directory-p target))
-                           (not (eq system-type 'windows-nt)))
-                  (when-let* ((modes (file-modes target)))
-                    (set-file-modes tmp modes)))
-                (delete-file path)
-                (rename-file tmp path))
-            (when (file-directory-p tmp-dir)
-              (ignore-errors (delete-directory tmp-dir t)))))))))
+        (lispm-package--replace-symlink-with-target path (file-truename path))))))
 
-(defun lispm-package--walk-isolate-links (dir root)
-  "Recursively materialize symlinks in DIR whose targets resolve outside ROOT."
-  (dolist (entry (directory-files dir t directory-files-no-dot-files-regexp))
-    (let ((link (file-symlink-p entry)))
+(defun lispm-package--walk-isolate-links (src-dir staged-dir runtime staged-app)
+  "Materialize symlinks in STAGED-DIR whose targets in RUNTIME resolve outside it.
+SRC-DIR is the corresponding directory inside the original RUNTIME bundle, so
+relative external symlinks resolve against RUNTIME rather than STAGED-APP."
+  (dolist (name (directory-files staged-dir nil directory-files-no-dot-files-regexp))
+    (let* ((staged-entry (expand-file-name name staged-dir))
+           (src-entry (expand-file-name name src-dir))
+           (link (file-symlink-p staged-entry)))
       (cond
        (link
-        (unless (file-exists-p entry)
-          (signal 'lispm-package-runtime-error
-                  (list (format "Unresolved symbolic link in runtime: %s -> %s"
-                                entry link))))
-        (unless (lispm-package--path-within-p (file-truename entry) root)
-          (lispm-package--materialize-if-external entry root)))
-       ((file-directory-p entry)
-        (lispm-package--walk-isolate-links entry root))))))
+        (let ((ref (if (or (file-exists-p src-entry) (file-symlink-p src-entry))
+                       src-entry
+                     staged-entry)))
+          (unless (file-exists-p ref)
+            (signal 'lispm-package-runtime-error
+                    (list (format "Unresolved symbolic link in runtime: %s -> %s"
+                                  ref link))))
+          (let ((target (file-truename ref)))
+            (unless (lispm-package--path-within-p target runtime)
+              (lispm-package--replace-symlink-with-target staged-entry target)))))
+       ((file-directory-p staged-entry)
+        (lispm-package--walk-isolate-links
+         src-entry staged-entry runtime staged-app))))))
 
-(defun lispm-package--isolate-staged-runtime (staged-app)
-  "Materialize all external symlinks in STAGED-APP before any bundle mutations.
+(defun lispm-package--isolate-staged-runtime (runtime staged-app)
+  "Materialize all external symlinks in STAGED-APP resolved against RUNTIME.
 Verify that the staged Emacs binary is a regular executable inside STAGED-APP."
-  (lispm-package--walk-isolate-links staged-app staged-app)
+  (lispm-package--walk-isolate-links runtime staged-app runtime staged-app)
   (let ((emacs-bin (expand-file-name "Contents/MacOS/Emacs" staged-app)))
     (unless (file-regular-p emacs-bin)
       (signal 'lispm-package-runtime-error
@@ -961,7 +973,7 @@ OUTPUT-DIR, STAGE-ROOT, and FINAL-APP are excluded from recursive copies."
          (plist (expand-file-name "Info.plist" contents))
          (load-files nil))
     (lispm-package--copy-runtime runtime staged-app)
-    (lispm-package--isolate-staged-runtime staged-app)
+    (lispm-package--isolate-staged-runtime runtime staged-app)
     (lispm-package--copy-sdk sdk-dir (expand-file-name "lispm-ui" lisp-dir))
     (setq load-files
           (lispm-package--stage-app-files

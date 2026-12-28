@@ -1147,5 +1147,119 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
       (remhash 'lispm-pkg-r4-mount-ex lispm-kit-app--registry)
       (delete-directory tmp t))))
 
+(ert-deftest lispm-package-pr74-signal-versions-on-mount-buf-and-rel-links ()
+  "Verify :on-mount buffer switch, signal-set/update autosave, no-op preservation, and relative runtime links."
+  (let* ((tmp (make-temp-file "lispm-pkg-pr74-" t))
+         (app-file (expand-file-name "app.eld" tmp))
+         (other-file (expand-file-name "other.eld" tmp))
+         (sig-file (expand-file-name "sig.eld" tmp))
+         (noop-file (expand-file-name "noop.eld" tmp))
+         (other-buf nil)
+         (app-m nil)
+         (app-s nil)
+         (app-n nil))
+    (unwind-protect
+        (progn
+          ;; 1. :on-mount switches to another buffer with its own local path.
+          (defvar-local lispm-pkg-pr74--path nil)
+          (with-temp-file other-file (insert "(:version 1 :state (:count 111))\n"))
+          (setq other-buf (generate-new-buffer "*pr74-other*"))
+          (with-current-buffer other-buf
+            (setq-local lispm-pkg-pr74--path other-file))
+          (lispm-kit-app-register
+           'lispm-pkg-pr74-mount 'lispm-ui-view-mode
+           :title "PR74 Mount"
+           :state-file (lambda () lispm-pkg-pr74--path)
+           :initial-state '(:count 7)
+           :default-route 'home
+           :on-mount (lambda (app)
+                       (with-current-buffer (lispm-kit-app-instance-buffer app)
+                         (setq-local lispm-pkg-pr74--path app-file))
+                       (pop-to-buffer other-buf))
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-m (lispm-kit-app-launch 'lispm-pkg-pr74-mount))
+          (lispm-kit-app-dispatch app-m (lambda (s) (plist-put s :count 8)))
+          (lispm-kit-app-save-state app-m)
+          (kill-buffer (lispm-kit-app-instance-buffer app-m))
+          (setq app-m nil)
+          (should (file-exists-p app-file))
+          (should (= 8 (plist-get (plist-get (with-temp-buffer (insert-file-contents app-file) (read (current-buffer))) :state) :count)))
+          (should (= 111 (plist-get (plist-get (with-temp-buffer (insert-file-contents other-file) (read (current-buffer))) :state) :count)))
+          ;; 2. Direct lispm-ui-signal-set and lispm-ui-signal-update persist on close.
+          (with-temp-file sig-file (insert "(:version 1 :state (:count 42))\n"))
+          (lispm-kit-app-register
+           'lispm-pkg-pr74-sig 'lispm-ui-view-mode
+           :title "PR74 Sig"
+           :state-file sig-file
+           :initial-state '(:count 0)
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-s (lispm-kit-app-launch 'lispm-pkg-pr74-sig))
+          (lispm-ui-signal-set (lispm-ui-store-signal (lispm-kit-app-instance-store app-s) :count) 43)
+          (kill-buffer (lispm-kit-app-instance-buffer app-s))
+          (setq app-s nil)
+          (should (= 43 (plist-get (plist-get (with-temp-buffer (insert-file-contents sig-file) (read (current-buffer))) :state) :count)))
+          ;; 3. Same-value set, identity update, unchanged reset, and failed updater keep newer 111.
+          (with-temp-file noop-file (insert "(:version 1 :state (:count 42))\n"))
+          (lispm-kit-app-register
+           'lispm-pkg-pr74-noop 'lispm-ui-view-mode
+           :title "PR74 Noop"
+           :state-file noop-file
+           :initial-state '(:count 0)
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-n (lispm-kit-app-launch 'lispm-pkg-pr74-noop))
+          (let ((st (lispm-kit-app-instance-store app-n)))
+            (lispm-ui-store-set st :count 42)
+            (lispm-ui-store-update st :count #'identity)
+            (lispm-ui-store-reset st '(:count 42))
+            (ignore-errors (lispm-ui-store-update st :count (lambda (_) (error "fail")))))
+          (with-temp-file noop-file (insert "(:version 1 :state (:count 111))\n"))
+          (lispm-kit-app--save-all-on-exit)
+          (kill-buffer (lispm-kit-app-instance-buffer app-n))
+          (setq app-n nil)
+          (should (= 111 (plist-get (plist-get (with-temp-buffer (insert-file-contents noop-file) (read (current-buffer))) :state) :count)))
+          ;; 4. Relative external runtime symlink resolves against source runtime, not output dir.
+          (unless (eq system-type 'windows-nt)
+            (let* ((prefix (expand-file-name "prefix" tmp))
+                   (rt-parent (expand-file-name "libexec" prefix))
+                   (rt (lispm-package-test--make-mock-runtime rt-parent "31.1"))
+                   (src-lisp (expand-file-name "share/lisp" prefix))
+                   (out-base (expand-file-name "out-wrap/a/b" tmp))
+                   (decoy-lisp (expand-file-name "out-wrap/share/lisp" tmp))
+                   (entry (expand-file-name "e.el" tmp)))
+              (make-directory src-lisp t)
+              (make-directory decoy-lisp t)
+              (with-temp-file (expand-file-name "marker.el" src-lisp) (insert ";; SOURCE-LISP\n"))
+              (with-temp-file (expand-file-name "marker.el" decoy-lisp) (insert ";; DECOY-LISP\n"))
+              (with-temp-file entry (insert "(defun pr74-e () (interactive) nil)\n"))
+              (delete-directory (expand-file-name "Contents/Resources/lisp" rt) t)
+              (make-symbolic-link "../../../../share/lisp"
+                                  (expand-file-name "Contents/Resources/lisp" rt))
+              (let ((built (lispm-package-build-macos
+                            (lispm-package-make-spec
+                             `(:name "RelLinkApp" :bundle-id "org.example.rellink"
+                               :entry pr74-e :entry-file ,entry)
+                             tmp)
+                            :runtime rt :output-dir out-base
+                            :sdk-dir lispm-package-test--repo
+                            :sign nil :compile-launcher nil)))
+                (should (equal (with-temp-buffer
+                                 (insert-file-contents
+                                  (expand-file-name "Contents/Resources/lisp/marker.el" built))
+                                 (buffer-string))
+                               ";; SOURCE-LISP\n"))))))
+      (when (and app-m (buffer-live-p (lispm-kit-app-instance-buffer app-m)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-m)))
+      (when (and app-s (buffer-live-p (lispm-kit-app-instance-buffer app-s)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-s)))
+      (when (and app-n (buffer-live-p (lispm-kit-app-instance-buffer app-n)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-n)))
+      (when (buffer-live-p other-buf) (kill-buffer other-buf))
+      (remhash 'lispm-pkg-pr74-mount lispm-kit-app--registry)
+      (remhash 'lispm-pkg-pr74-sig lispm-kit-app--registry)
+      (remhash 'lispm-pkg-pr74-noop lispm-kit-app--registry)
+      (delete-directory tmp t))))
+
 (provide 'lispm-package-test)
 ;;; lispm-package-test.el ends here

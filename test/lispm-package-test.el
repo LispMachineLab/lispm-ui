@@ -1453,52 +1453,120 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
           (should (= (plist-get (lispm-kit-app-state app-def) :count) 1))
           (kill-buffer (lispm-kit-app-instance-buffer app-def))
           (setq app-def nil)
-          ;; 6. Non-initial slice added then reset leaves store clean (no spurious nil key),
-          ;;    long flat lists copy without stack overflow, records/hash-tables detach,
+          ;; 6. Non-initial slice added then reset leaves serialized baseline clean,
+          ;;    long flat lists, hash-tables/records/bool-vectors/cycles serialize cleanly,
           ;;    and string slice keys keep eq identity across reset.
           (let* ((st (lispm-ui-store '(:count 1)))
-                 (base (lispm-ui-store-canonical-snapshot st)))
+                 (base (lispm-kit-app--serialize-state st)))
             (lispm-ui-store-set st :extra 99)
             (lispm-ui-store-reset st)
-            (should (equal (lispm-ui-store-canonical-snapshot st) base)))
+            (should (equal (lispm-kit-app--serialize-state st) base)))
           (let* ((long-list (number-sequence 1 4000))
-                 (copied (lispm-ui-store--deep-copy long-list)))
-            (should (= (length copied) 4000))
-            (should (not (eq copied long-list))))
+                 (st (lispm-ui-store (list :nums long-list))))
+            (should (stringp (lispm-kit-app--serialize-state st))))
           (let* ((ht (make-hash-table :test #'equal))
                  (rec (record 'demo-rec "a"))
                  (bv (make-bool-vector 4 nil))
                  (st (lispm-ui-store (list :ht ht :rec rec :bv bv)))
-                 (base (lispm-ui-store-canonical-snapshot st)))
-            ;; Unchanged hash-table/record/bool-vector snapshot must equal baseline!
-            (should (equal (lispm-ui-store-canonical-snapshot st) base))
+                 (base (lispm-kit-app--serialize-state st)))
+            ;; Unchanged hash-table/record/bool-vector snapshot equals baseline.
+            (should (equal (lispm-kit-app--serialize-state st) base))
             (puthash "k" 1 ht)
-            (should-not (equal (lispm-ui-store-canonical-snapshot st) base))
-            (setq base (lispm-ui-store-canonical-snapshot st))
-            (should (equal (lispm-ui-store-canonical-snapshot st) base))
+            (should-not (equal (lispm-kit-app--serialize-state st) base))
+            (setq base (lispm-kit-app--serialize-state st))
+            (should (equal (lispm-kit-app--serialize-state st) base))
             (aset rec 1 "b")
-            (should-not (equal (lispm-ui-store-canonical-snapshot st) base))
-            (setq base (lispm-ui-store-canonical-snapshot st))
+            (should-not (equal (lispm-kit-app--serialize-state st) base))
+            (setq base (lispm-kit-app--serialize-state st))
             (aset bv 1 t)
-            (should-not (equal (lispm-ui-store-canonical-snapshot st) base)))
-          ;; Identity-based (eq) hash table keeps key object identity & weakness.
-          (let* ((kobj (copy-sequence "id-key"))
-                 (eq-ht (make-hash-table :test #'eq :weakness 'key)))
-            (puthash kobj 77 eq-ht)
-            (let ((copied (lispm-ui-store--deep-copy eq-ht)))
-              (should (eq (hash-table-weakness copied) 'key))
-              (should (eql (gethash kobj copied) 77))))
-          ;; Circular list does not hang deep-copy or canonicalize.
-          (let ((cyc (list 1 2)))
-            (setcdr (cdr cyc) cyc)
-            (should (consp (lispm-ui-store--deep-copy cyc)))
-            (should (equal (lispm-ui-store--canonicalize cyc)
-                           (lispm-ui-store--canonicalize cyc))))
+            (should-not (equal (lispm-kit-app--serialize-state st) base)))
+          ;; Circular list does not hang serialized baseline.
+          (let* ((cyc (list 1 2))
+                 (st (progn (setcdr (cdr cyc) cyc)
+                            (lispm-ui-store (list :cyc cyc)))))
+            (should (equal (lispm-kit-app--serialize-state st)
+                           (lispm-kit-app--serialize-state st))))
           (let* ((skey (copy-sequence "str-key"))
                  (st (lispm-ui-store (list skey 10))))
             (lispm-ui-store-set st skey 20)
             (lispm-ui-store-reset st)
             (should (eql (lispm-ui-store-get st skey) 10)))
+          ;; 7. Hash-table entry order, printer settings, failed nested dispatch,
+          ;;    and relocated external runtime link rebasing.
+          (let* ((ht (make-hash-table :test #'equal))
+                 (st (lispm-ui-store (list :ht ht :text "a\nb" :num 0.123456789))))
+            (puthash "a" 1 ht)
+            (puthash "b" 2 ht)
+            (let ((base (let ((print-escape-newlines t)
+                              (float-output-format "%.2f"))
+                          (lispm-kit-app--serialize-state st))))
+              (clrhash ht)
+              (puthash "b" 2 ht)
+              (puthash "a" 1 ht)
+              (should (equal base
+                             (let ((print-escape-newlines nil)
+                                   (float-output-format nil))
+                               (lispm-kit-app--serialize-state st))))))
+          (let ((fail-file (expand-file-name "fail-dispatch.eld" tmp))
+                (app-fail nil))
+            (unwind-protect
+                (progn
+                  (with-temp-file fail-file
+                    (insert "(:version 1 :state (:settings (:theme light)))\n"))
+                  (lispm-kit-app-register
+                   'lispm-pkg-cdx-fail 'lispm-ui-view-mode
+                   :title "Cdx Fail"
+                   :state-file fail-file
+                   :initial-state '(:settings (:theme light))
+                   :default-route 'home
+                   :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+                  (setq app-fail (lispm-kit-app-launch 'lispm-pkg-cdx-fail))
+                  (ignore-errors
+                    (lispm-kit-app-dispatch
+                     app-fail (lambda (s)
+                                (plist-put (plist-get s :settings) :theme 'dark)
+                                (error "abort"))))
+                  (should (eq (plist-get (plist-get (lispm-kit-app-state app-fail) :settings) :theme)
+                              'light))
+                  (should-not (lispm-kit-app--state-modified-p app-fail)))
+              (when (and app-fail (buffer-live-p (lispm-kit-app-instance-buffer app-fail)))
+                (kill-buffer (lispm-kit-app-instance-buffer app-fail)))
+              (remhash 'lispm-pkg-cdx-fail lispm-kit-app--registry)))
+          (unless (eq system-type 'windows-nt)
+            (let* ((rt (lispm-package-test--make-mock-runtime
+                        (expand-file-name "rt-rebase" tmp) "31.1"))
+                   (ext-share (expand-file-name "opt/share" tmp))
+                   (entry (expand-file-name "rb-e.el" tmp)))
+              (make-directory ext-share t)
+              (make-directory (file-name-concat ext-share "~") t)
+              (with-temp-file (expand-file-name "real.el" ext-share) (insert ";; real\n"))
+              (with-temp-file (file-name-concat ext-share "~" "t.el") (insert ";; tilde\n"))
+              (make-symbolic-link "../share/real.el"
+                                  (expand-file-name "alias.el" ext-share))
+              (make-symbolic-link "./~/t.el"
+                                  (expand-file-name "tilde-alias.el" ext-share))
+              (delete-directory (expand-file-name "Contents/Resources/lisp" rt) t)
+              (make-symbolic-link ext-share (expand-file-name "Contents/Resources/lisp" rt))
+              (with-temp-file entry (insert "(defun rb-e () (interactive) nil)\n"))
+              (let ((built (lispm-package-build-macos
+                            (lispm-package-make-spec
+                             `(:name "RebaseApp" :bundle-id "org.example.rebase"
+                               :entry rb-e :entry-file ,entry)
+                             tmp)
+                            :runtime rt :output-dir (expand-file-name "out-rb" tmp)
+                            :sdk-dir lispm-package-test--repo
+                            :sign nil :compile-launcher nil)))
+                (delete-directory ext-share t)
+                (should (equal (with-temp-buffer
+                                 (insert-file-contents
+                                  (expand-file-name "Contents/Resources/lisp/alias.el" built))
+                                 (buffer-string))
+                               ";; real\n"))
+                (should (equal (with-temp-buffer
+                                 (insert-file-contents
+                                  (expand-file-name "Contents/Resources/lisp/tilde-alias.el" built))
+                                 (buffer-string))
+                               ";; tilde\n")))))
           ;; 5. Literal directory entry named "~" inside runtime stays inside staged-app,
           ;;    and external runtime dir containing output-dir does not recurse into staging.
           (unless (eq system-type 'windows-nt)

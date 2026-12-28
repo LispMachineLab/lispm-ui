@@ -288,179 +288,6 @@ event once INTERVAL elapses.  CLOCK defaults to `float-time'."
   (test #'equal :type function)
   (disposed nil :type boolean))
 
-(defun lispm-ui-store--seed-identity-keys (value table &optional visited)
-  "Seed TABLE with identity mappings for `eq'/`eql' hash-table keys in VALUE.
-VISITED tracks traversed containers to terminate on circular structures."
-  (let ((seen (or visited (make-hash-table :test #'eq))))
-    (unless (gethash value seen)
-      (cond
-       ((consp value)
-        (let ((cur value))
-          (while (and (consp cur) (not (gethash cur seen)))
-            (puthash cur t seen)
-            (lispm-ui-store--seed-identity-keys (car cur) table seen)
-            (setq cur (cdr cur)))
-          (when cur
-            (lispm-ui-store--seed-identity-keys cur table seen))))
-       ((vectorp value)
-        (puthash value t seen)
-        (dotimes (i (length value))
-          (lispm-ui-store--seed-identity-keys (aref value i) table seen)))
-       ((recordp value)
-        (puthash value t seen)
-        (cl-loop for i from 1 below (length value)
-                 do (lispm-ui-store--seed-identity-keys (aref value i) table seen)))
-       ((hash-table-p value)
-        (puthash value t seen)
-        (let ((keep-key (memq (hash-table-test value) '(eq eql))))
-          (maphash (lambda (k v)
-                     (if keep-key
-                         (puthash k k table)
-                       (lispm-ui-store--seed-identity-keys k table seen))
-                     (lispm-ui-store--seed-identity-keys v table seen))
-                   value)))))))
-
-(defun lispm-ui-store--deep-copy (value &optional seen)
-  "Return a cycle-safe deep copy of VALUE detaching mutable containers.
-Copies conses (iteratively along list spines), vectors, bool-vectors,
-strings, records, and hash tables (preserving weakness and `eq'/`eql' keys).
-SEEN is an internal `eq' hash table tracking already-copied objects."
-  (let ((table (or seen
-                   (let ((tbl (make-hash-table :test #'eq)))
-                     (lispm-ui-store--seed-identity-keys value tbl)
-                     tbl))))
-    (or (gethash value table)
-        (cond
-         ((stringp value) (copy-sequence value))
-         ((bool-vector-p value) (copy-sequence value))
-         ((consp value)
-          (let* ((head (cons nil nil))
-                 (tail head)
-                 (cur value))
-            (puthash cur head table)
-            (setcar head (lispm-ui-store--deep-copy (car cur) table))
-            (setq cur (cdr cur))
-            (while (consp cur)
-              (if-let* ((existing (gethash cur table)))
-                  (progn
-                    (setcdr tail existing)
-                    (setq cur nil))
-                (let ((cell (cons nil nil)))
-                  (puthash cur cell table)
-                  (setcdr tail cell)
-                  (setcar cell (lispm-ui-store--deep-copy (car cur) table))
-                  (setq tail cell
-                        cur (cdr cur)))))
-            (when cur
-              (setcdr tail (lispm-ui-store--deep-copy cur table)))
-            head))
-         ((vectorp value)
-          (let* ((len (length value))
-                 (out (make-vector len nil)))
-            (puthash value out table)
-            (dotimes (i len)
-              (aset out i (lispm-ui-store--deep-copy (aref value i) table)))
-            out))
-         ((recordp value)
-          (let* ((len (length value))
-                 (out (make-record (aref value 0) (1- len) nil)))
-            (puthash value out table)
-            (cl-loop for i from 1 below len
-                     do (aset out i (lispm-ui-store--deep-copy (aref value i) table)))
-            out))
-         ((hash-table-p value)
-          (let* ((test (hash-table-test value))
-                 (keep-key (memq test '(eq eql)))
-                 (out (make-hash-table :test test
-                                       :weakness (hash-table-weakness value)
-                                       :size (max 1 (hash-table-count value)))))
-            (puthash value out table)
-            (maphash (lambda (k v)
-                       (puthash (if keep-key k (lispm-ui-store--deep-copy k table))
-                                (lispm-ui-store--deep-copy v table)
-                                out))
-                     value)
-            out))
-         (t value)))))
-
-(defun lispm-ui-store--canonicalize (value &optional ancestors)
-  "Return a deterministic, cycle-safe, `equal'-comparable copy of VALUE.
-Hash tables are converted to sorted structural alists so `equal' compares
-contents independent of iteration order.  ANCESTORS tracks active recursion."
-  (if-let* ((depth (cl-position value ancestors :test #'eq)))
-      (list 'lispm-ui-store--cycle-ref depth)
-    (cond
-     ((stringp value) (copy-sequence value))
-     ((bool-vector-p value) (copy-sequence value))
-     ((consp value)
-      (let* ((head (cons nil nil))
-             (tail head)
-             (cur value)
-             (stack (cons cur ancestors)))
-        (setcar head (lispm-ui-store--canonicalize (car cur) stack))
-        (setq cur (cdr cur))
-        (while (consp cur)
-          (if-let* ((cdepth (cl-position cur stack :test #'eq)))
-              (progn
-                (setcdr tail (list 'lispm-ui-store--cycle-ref cdepth))
-                (setq cur nil))
-            (setq stack (cons cur stack))
-            (let ((cell (cons (lispm-ui-store--canonicalize (car cur) stack) nil)))
-              (setcdr tail cell)
-              (setq tail cell
-                    cur (cdr cur)))))
-        (when cur
-          (setcdr tail (lispm-ui-store--canonicalize cur stack)))
-        head))
-     ((vectorp value)
-      (let* ((len (length value))
-             (out (make-vector len nil))
-             (stack (cons value ancestors)))
-        (dotimes (i len)
-          (aset out i (lispm-ui-store--canonicalize (aref value i) stack)))
-        out))
-     ((recordp value)
-      (let* ((len (length value))
-             (out (make-record (aref value 0) (1- len) nil))
-             (stack (cons value ancestors)))
-        (cl-loop for i from 1 below len
-                 do (aset out i (lispm-ui-store--canonicalize (aref value i) stack)))
-        out))
-     ((hash-table-p value)
-      (let ((stack (cons value ancestors))
-            (entries nil))
-        (maphash (lambda (k v)
-                   (push (cons (lispm-ui-store--canonicalize k stack)
-                               (lispm-ui-store--canonicalize v stack))
-                         entries))
-                 value)
-        (list 'lispm-ui-store--ht-snapshot
-              (hash-table-test value)
-              (hash-table-weakness value)
-              (sort entries (lambda (a b)
-                              (string-lessp (prin1-to-string a)
-                                            (prin1-to-string b)))))))
-     (t value))))
-
-(defun lispm-ui-store--copy-plist (plist)
-  "Return a fresh copy of PLIST preserving top-level key identity (`eq').
-Values are deep-copied through a shared identity table so `eq' hash keys
-and cross-slice references remain consistent."
-  (let ((table (make-hash-table :test #'eq))
-        (out nil)
-        (cur plist))
-    (let ((scan plist))
-      (while (consp scan)
-        (lispm-ui-store--seed-identity-keys (cadr scan) table)
-        (setq scan (cddr scan))))
-    (while (consp cur)
-      (let ((k (car cur))
-            (v (cadr cur)))
-        (push k out)
-        (push (lispm-ui-store--deep-copy v table) out)
-        (setq cur (cddr cur))))
-    (nreverse out)))
-
 (defun lispm-ui-store (initial-plist &optional test)
   "Create a reactive store seeded from INITIAL-PLIST.
 Each key holds an independent `lispm-ui-signal' compared with TEST
@@ -471,7 +298,7 @@ Each key holds an independent `lispm-ui-signal' compared with TEST
          (store (lispm-ui-store--create
                  :slices table
                  :present present
-                 :initial (lispm-ui-store--copy-plist initial-plist)
+                 :initial (copy-sequence initial-plist)
                  :test cmp)))
     (cl-loop for (k v) on initial-plist by #'cddr
              do (puthash k (lispm-ui-signal v cmp) table)
@@ -507,10 +334,9 @@ Each key holds an independent `lispm-ui-signal' compared with TEST
   value)
 
 (defun lispm-ui-store-update (store key fn &rest args)
-  "Update slice KEY in STORE by applying FN to a detached copy and ARGS."
+  "Update slice KEY in STORE by applying FN to its current value and ARGS."
   (let* ((sig (lispm-ui-store-signal store key))
-         (working (lispm-ui-store--deep-copy (lispm-ui-signal-get sig)))
-         (next (apply fn working args)))
+         (next (apply fn (lispm-ui-signal-get sig) args)))
     (puthash key t (lispm-ui-store-present store))
     (lispm-ui-signal-set sig next)))
 
@@ -541,22 +367,9 @@ single key passes through its value and multiple keys pass a list."
              (lispm-ui-store-slices store))
     plist))
 
-(defun lispm-ui-store-canonical-snapshot (store)
-  "Return a deep-copied, key-sorted alist of explicitly present slices in STORE.
-Excludes nil slices created solely by read-only lookups."
-  (let ((pairs nil))
-    (when (lispm-ui-store-p store)
-      (maphash (lambda (k sig)
-                 (when (lispm-ui-store--key-persisted-p store k sig)
-                   (push (cons k (lispm-ui-store--canonicalize (lispm-ui-signal-get sig))) pairs)))
-               (lispm-ui-store-slices store)))
-    (sort pairs (lambda (a b)
-                  (string-lessp (prin1-to-string (car a))
-                                (prin1-to-string (car b)))))))
-
 (defun lispm-ui-store-reset (store &optional snapshot)
   "Reset STORE slices to SNAPSHOT (or original initial values) in one batch."
-  (let ((target (lispm-ui-store--copy-plist (or snapshot (lispm-ui-store-initial store))))
+  (let ((target (or snapshot (lispm-ui-store-initial store)))
         (initial (lispm-ui-store-initial store))
         (present (lispm-ui-store-present store)))
     (clrhash present)

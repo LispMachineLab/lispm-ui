@@ -667,7 +667,7 @@ CASE-INSENSITIVE controls case folding and LABEL names the asset category."
       (puthash key source seen-files))))
 
 (defun lispm-package--dir-excluded-p (target exclude-dirs case-insensitive)
-  "Return non-nil when directory TARGET matches any entry in EXCLUDE-DIRS.
+  "Return non-nil when TARGET equals or lies within any entry in EXCLUDE-DIRS.
 Uses filesystem identity (`file-equal-p') when both paths exist, falling back
 to canonical comparison with CASE-INSENSITIVE folding."
   (let ((true-dir (lispm-package--canonical-path target case-insensitive)))
@@ -676,18 +676,19 @@ to canonical comparison with CASE-INSENSITIVE folding."
                         (file-exists-p target)
                         (file-equal-p target ex))
                    (equal true-dir
-                          (lispm-package--canonical-path ex case-insensitive))))
+                          (lispm-package--canonical-path ex case-insensitive))
+                   (lispm-package--path-within-p target ex case-insensitive)))
              exclude-dirs)))
 
 (defun lispm-package--copy-tree-deref (source dest &optional visited exclude-dirs
                                               seen-files root-dir case-insensitive label
-                                              subtree-root)
+                                              subtree-roots)
   "Copy SOURCE to DEST, dereferencing external symlinks and checking links.
 VISITED tracks active directory truenames to prevent symlink cycles.
 EXCLUDE-DIRS lists directory paths to skip during traversal.
 SEEN-FILES, ROOT-DIR, CASE-INSENSITIVE, and LABEL enforce per-file collisions.
-When SUBTREE-ROOT is non-nil, relative symlinks whose resolved targets stay
-inside SUBTREE-ROOT are preserved as relative symlinks."
+When SUBTREE-ROOTS is a `(SRC-ROOT . DEST-ROOT)' cons, relative symlinks whose
+resolved targets stay inside SRC-ROOT are rebased onto DEST-ROOT."
   (let* ((is-link (file-symlink-p source))
          (target (if is-link (file-truename source) source)))
     (when (and is-link (not (file-exists-p target)))
@@ -697,12 +698,19 @@ inside SUBTREE-ROOT are preserved as relative symlinks."
       (when (and parent (not (file-directory-p parent)))
         (make-directory parent t)))
     (cond
-     ((and is-link subtree-root
+     ((and is-link subtree-roots
            (not (file-name-absolute-p is-link))
-           (lispm-package--path-within-p target subtree-root case-insensitive))
-      (lispm-package--record-dest-file
-       dest root-dir source seen-files case-insensitive (or label "file"))
-      (make-symbolic-link is-link dest t))
+           (lispm-package--ancestor-equals-p target (car subtree-roots))
+           (not (lispm-package--dir-excluded-p target exclude-dirs case-insensitive)))
+      (let* ((rel (file-relative-name target (file-truename (car subtree-roots))))
+             (dest-target (if (equal rel ".")
+                              (cdr subtree-roots)
+                            (file-name-concat (cdr subtree-roots) rel)))
+             (dest-parent (file-name-directory (directory-file-name dest)))
+             (rebased (file-relative-name dest-target dest-parent)))
+        (lispm-package--record-dest-file
+         dest root-dir source seen-files case-insensitive (or label "file"))
+        (make-symbolic-link rebased dest t)))
      ((file-directory-p target)
       (let ((true-dir (lispm-package--canonical-path target case-insensitive)))
         (unless (lispm-package--dir-excluded-p target exclude-dirs case-insensitive)
@@ -715,7 +723,7 @@ inside SUBTREE-ROOT are preserved as relative symlinks."
              (file-name-concat target child)
              (file-name-concat dest child)
              (cons true-dir visited)
-             exclude-dirs seen-files root-dir case-insensitive label subtree-root)))))
+             exclude-dirs seen-files root-dir case-insensitive label subtree-roots)))))
      (t
       (lispm-package--record-dest-file
        dest root-dir source seen-files case-insensitive (or label "file"))
@@ -742,7 +750,7 @@ EXCLUDE-DIRS lists directory paths to skip during directory copies."
         (progn
           (lispm-package--copy-tree-deref
            target tmp nil all-excludes seen tmp-dir ci "runtime"
-           (and (file-directory-p target) target))
+           (and (file-directory-p target) (cons target tmp)))
           (when (and (not (file-directory-p target))
                      (not (eq system-type 'windows-nt)))
             (when-let* ((modes (file-modes target)))

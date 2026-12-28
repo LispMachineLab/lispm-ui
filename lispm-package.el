@@ -279,21 +279,29 @@ Signal `lispm-package-missing-asset-error' naming every missing item."
     (match-string 1 text)))
 
 (defun lispm-package--probe-runtime-version (emacs-bin plist-file)
-  "Return the Emacs version string for EMACS-BIN or PLIST-FILE, or nil."
-  (or (when (and (file-executable-p emacs-bin)
-                 (lispm-package-macos-p))
-        (with-temp-buffer
-          (when (eql 0 (condition-case nil
-                           (call-process emacs-bin nil t nil "--version")
-                         (file-error nil)))
-            (lispm-package--extract-emacs-version (buffer-string)))))
-      (when (file-readable-p plist-file)
-        (with-temp-buffer
-          (insert-file-contents plist-file)
-          (when (re-search-forward
-                 "<key>CFBundleShortVersionString</key>[[:space:]\n]*<string>\\([0-9]+\\(?:\\.[0-9]+\\)+\\)</string>"
-                 nil t)
-            (match-string 1))))))
+  "Return the Emacs version string for EMACS-BIN or PLIST-FILE, or nil.
+On macOS, signal `lispm-package-runtime-error' when EMACS-BIN fails to run."
+  (if (lispm-package-macos-p)
+      (with-temp-buffer
+        (let ((status (condition-case err
+                          (call-process emacs-bin nil t nil "--version")
+                        (file-error
+                         (signal 'lispm-package-runtime-error
+                                 (list (format "Failed to execute Emacs runtime %s: %s"
+                                               emacs-bin
+                                               (error-message-string err))))))))
+          (unless (eql status 0)
+            (signal 'lispm-package-runtime-error
+                    (list (format "Emacs runtime %s failed --version probe (exit %s)"
+                                  emacs-bin status))))
+          (lispm-package--extract-emacs-version (buffer-string))))
+    (when (file-readable-p plist-file)
+      (with-temp-buffer
+        (insert-file-contents plist-file)
+        (when (re-search-forward
+               "<key>CFBundleShortVersionString</key>[[:space:]\n]*<string>\\([0-9]+\\(?:\\.[0-9]+\\)+\\)</string>"
+               nil t)
+          (match-string 1))))))
 
 (defun lispm-package-validate-runtime (runtime)
   "Verify that RUNTIME is a compatible macOS Emacs.app bundle.
@@ -357,6 +365,10 @@ be confirmed to meet `lispm-package-minimum-emacs-version'."
      (format "  (modify-frame-parameters nil (list (cons 'title %S))))\n\n" title)
      "(let* ((init-dir (file-name-directory (or load-file-name buffer-file-name)))\n"
      "       (app-root (file-name-directory (directory-file-name init-dir)))\n"
+     "       (contents-true (file-name-as-directory\n"
+     "                       (file-truename (expand-file-name \"../..\" app-root))))\n"
+     "       (bundle-lisp-true (file-name-as-directory\n"
+     "                          (expand-file-name \"Resources/lisp\" contents-true)))\n"
      "       (lisp-root (expand-file-name \"lisp\" app-root))\n"
      "       (app-dir (expand-file-name \"app\" lisp-root))\n"
      "       (deps-dir (expand-file-name \"deps\" lisp-root))\n"
@@ -376,10 +388,13 @@ be confirmed to meet `lispm-package-minimum-emacs-version'."
      "        (append extra\n"
      "                (seq-filter\n"
      "                 (lambda (dir)\n"
-     "                   (and (stringp dir)\n"
-     "                        (not (or (string-match-p \"site-lisp\" dir)\n"
-     "                                 (string-match-p \"[/\\\\\\\\]\\\\.emacs\\\\.d\" dir)\n"
-     "                                 (string-match-p \"[/\\\\\\\\]\\\\.config[/\\\\\\\\]emacs\" dir)))))\n"
+     "                   (when (stringp dir)\n"
+     "                     (let ((true-dir (file-name-as-directory\n"
+     "                                      (or (ignore-errors (file-truename dir)) dir))))\n"
+     "                       (or (string-prefix-p bundle-lisp-true true-dir)\n"
+     "                           (not (or (string-match-p \"[/\\\\\\\\]site-lisp\\\\(?:[/\\\\\\\\]\\\\|\\\\'\\\\)\" true-dir)\n"
+     "                                    (string-match-p \"[/\\\\\\\\]\\\\.emacs\\\\.d\\\\(?:[/\\\\\\\\]\\\\|\\\\'\\\\)\" true-dir)\n"
+     "                                    (string-match-p \"[/\\\\\\\\]\\\\.config[/\\\\\\\\]emacs\\\\(?:[/\\\\\\\\]\\\\|\\\\'\\\\)\" true-dir)))))))\n"
      "                 load-path))))\n")))
 
 (defun lispm-package--render-init (spec load-files)
@@ -418,6 +433,8 @@ be confirmed to meet `lispm-package-minimum-emacs-version'."
      "        custom-file (expand-file-name \"custom.el\" state-dir)\n"
      "        auto-save-list-file-prefix\n"
      "        (expand-file-name \"auto-save-list/.saves-\" state-dir))\n"
+     "  (when (fboundp 'startup-redirect-eln-cache)\n"
+     "    (startup-redirect-eln-cache (expand-file-name \"eln-cache\" state-dir)))\n"
      "  (require 'lispm-ui)\n"
      "  (setq lispm-kit-app-bundle-directory app-root\n"
      "        lispm-kit-app-resources-directory resources-dir\n"
@@ -565,15 +582,56 @@ Signal `lispm-package-build-error' on non-zero exit or spawn failure."
                  (file-exists-p (expand-file-name swapped dir))))
         (ignore-errors (delete-file probe))))))
 
+(defun lispm-package--canonical-path (path &optional case-insensitive)
+  "Return a canonical absolute path for PATH, resolving existing symlinks.
+Fold case when CASE-INSENSITIVE is non-nil."
+  (let* ((expanded (expand-file-name path))
+         (resolved (if (file-exists-p expanded)
+                       (file-truename expanded)
+                     (let ((parent (file-name-directory (directory-file-name expanded)))
+                           (leaf (file-name-nondirectory (directory-file-name expanded))))
+                       (if (and parent (file-exists-p parent))
+                           (expand-file-name leaf (file-truename parent))
+                         expanded))))
+         (norm (directory-file-name (replace-regexp-in-string "\\\\" "/" resolved))))
+    (if case-insensitive (downcase norm) norm)))
+
+(defun lispm-package--path-within-p (child parent &optional case-insensitive)
+  "Return non-nil when CHILD equals or is inside PARENT."
+  (let ((c (lispm-package--canonical-path child case-insensitive))
+        (p (lispm-package--canonical-path parent case-insensitive)))
+    (or (equal c p)
+        (string-prefix-p (concat p "/") c))))
+
+(defun lispm-package--paths-overlap-p (path-a path-b &optional case-insensitive)
+  "Return non-nil when PATH-A and PATH-B are equal or nested inside each other."
+  (or (lispm-package--path-within-p path-a path-b case-insensitive)
+      (lispm-package--path-within-p path-b path-a case-insensitive)))
+
 (defun lispm-package--collision-key (path case-insensitive)
   "Normalize relative destination PATH for collision detection.
 Fold case when CASE-INSENSITIVE is non-nil."
   (let ((norm (replace-regexp-in-string "\\\\" "/" path)))
     (if case-insensitive (downcase norm) norm)))
 
-(defun lispm-package--copy-tree-deref (source dest &optional visited)
+(defun lispm-package--record-dest-file (dest root-dir source seen-files case-insensitive label)
+  "Record DEST relative to ROOT-DIR in SEEN-FILES for SOURCE, checking collisions.
+CASE-INSENSITIVE controls case folding and LABEL names the asset category."
+  (when (and seen-files root-dir)
+    (let* ((rel (file-relative-name (expand-file-name dest) (expand-file-name root-dir)))
+           (key (lispm-package--collision-key rel case-insensitive)))
+      (when-let* ((prev (gethash key seen-files)))
+        (signal 'lispm-package-validation-error
+                (list (format "Duplicate %s destination %S (%s vs %s)"
+                              label rel prev source))))
+      (puthash key source seen-files))))
+
+(defun lispm-package--copy-tree-deref (source dest &optional visited exclude-dirs
+                                              seen-files root-dir case-insensitive label)
   "Copy SOURCE to DEST, dereferencing symlinks and rejecting dangling links.
-VISITED tracks active directory truenames to prevent symlink cycles."
+VISITED tracks active directory truenames to prevent symlink cycles.
+EXCLUDE-DIRS lists canonical directory paths to skip during traversal.
+SEEN-FILES, ROOT-DIR, CASE-INSENSITIVE, and LABEL enforce per-file collisions."
   (let* ((is-link (file-symlink-p source))
          (target (if is-link (file-truename source) source)))
     (when (and is-link (not (file-exists-p target)))
@@ -583,21 +641,68 @@ VISITED tracks active directory truenames to prevent symlink cycles."
       (when (and parent (not (file-directory-p parent)))
         (make-directory parent t)))
     (if (file-directory-p target)
-        (let ((true-dir (file-truename target)))
-          (when (member true-dir visited)
-            (signal 'lispm-package-validation-error
-                    (list (format "Cyclic symbolic link detected at %s" source))))
-          (make-directory dest t)
-          (dolist (child (directory-files target nil directory-files-no-dot-files-regexp))
-            (lispm-package--copy-tree-deref
-             (expand-file-name child target)
-             (expand-file-name child dest)
-             (cons true-dir visited))))
+        (let ((true-dir (lispm-package--canonical-path target case-insensitive)))
+          (unless (member true-dir exclude-dirs)
+            (when (member true-dir visited)
+              (signal 'lispm-package-validation-error
+                      (list (format "Cyclic symbolic link detected at %s" source))))
+            (make-directory dest t)
+            (dolist (child (directory-files target nil directory-files-no-dot-files-regexp))
+              (lispm-package--copy-tree-deref
+               (expand-file-name child target)
+               (expand-file-name child dest)
+               (cons true-dir visited)
+               exclude-dirs seen-files root-dir case-insensitive label))))
+      (lispm-package--record-dest-file
+       dest root-dir source seen-files case-insensitive (or label "file"))
       (copy-file target dest t t t))))
 
-(defun lispm-package--copy-entry (source dest)
-  "Copy file or directory SOURCE to DEST, dereferencing symlinks."
-  (lispm-package--copy-tree-deref source dest nil))
+(defun lispm-package--copy-entry (source dest &optional exclude-dirs
+                                         seen-files root-dir case-insensitive label)
+  "Copy file or directory SOURCE to DEST, dereferencing symlinks.
+EXCLUDE-DIRS, SEEN-FILES, ROOT-DIR, CASE-INSENSITIVE, and LABEL are forwarded
+to `lispm-package--copy-tree-deref'."
+  (lispm-package--copy-tree-deref
+   source dest nil exclude-dirs seen-files root-dir case-insensitive label))
+
+(defun lispm-package--materialize-if-external (path root)
+  "Ensure PATH resolves inside ROOT by replacing external symlinks with copies."
+  (when (or (file-exists-p path) (file-symlink-p path))
+    (let* ((ci (lispm-package--case-insensitive-dir-p root))
+           (link (file-symlink-p path))
+           (inside (and (file-exists-p path)
+                        (lispm-package--path-within-p path root ci))))
+      (when (and link (not inside))
+        (let* ((target (file-truename path))
+               (tmp (make-temp-file (concat path ".mat-") (file-directory-p target))))
+          (unwind-protect
+              (progn
+                (when (file-directory-p target)
+                  (delete-directory tmp t))
+                (lispm-package--copy-tree-deref target tmp)
+                (delete-file path)
+                (rename-file tmp path))
+            (when (file-exists-p tmp)
+              (if (file-directory-p tmp)
+                  (ignore-errors (delete-directory tmp t))
+                (ignore-errors (delete-file tmp))))))))))
+
+(defun lispm-package--exclude-dirs-for-source (source output-dir stage-root final-app ci)
+  "Return canonical directories to exclude while copying SOURCE.
+Always excludes STAGE-ROOT and FINAL-APP, plus OUTPUT-DIR when strictly
+inside SOURCE."
+  (let* ((src-c (lispm-package--canonical-path source ci))
+         (out-c (and output-dir (lispm-package--canonical-path output-dir ci)))
+         (excludes (delq nil
+                         (list (and stage-root
+                                    (lispm-package--canonical-path stage-root ci))
+                               (and final-app
+                                    (lispm-package--canonical-path final-app ci))))))
+    (when (and out-c
+               (not (equal out-c src-c))
+               (string-prefix-p (concat src-c "/") out-c))
+      (push out-c excludes))
+    excludes))
 
 (defun lispm-package--copy-runtime (runtime staged-app)
   "Copy Emacs RUNTIME bundle into STAGED-APP preserving symlinks and modes."
@@ -621,8 +726,10 @@ VISITED tracks active directory truenames to prevent symlink cycles."
       (when (file-directory-p src)
         (copy-directory src (expand-file-name sub dest-dir) t t nil)))))
 
-(defun lispm-package--stage-app-files (spec app-lisp-dir)
+(defun lispm-package--stage-app-files (spec app-lisp-dir
+                                            &optional output-dir stage-root final-app)
   "Copy entry file and `:files' from SPEC into APP-LISP-DIR.
+OUTPUT-DIR, STAGE-ROOT, and FINAL-APP are excluded from recursive copies.
 Return a list of relative `.el' file paths to load in order."
   (make-directory app-lisp-dir t)
   (let* ((base (lispm-package-spec-base-dir spec))
@@ -632,12 +739,15 @@ Return a list of relative `.el' file paths to load in order."
                               (lispm-package-spec-files spec))))
          (seen-src (make-hash-table :test #'equal))
          (seen-leaf (make-hash-table :test #'equal))
+         (seen-files (make-hash-table :test #'equal))
          (loaded nil))
     (dolist (raw sources)
       (let* ((src (lispm-package--resolve-path raw base))
              (leaf (file-name-nondirectory (directory-file-name src)))
              (key (lispm-package--collision-key leaf ci))
-             (dest (expand-file-name leaf app-lisp-dir)))
+             (dest (expand-file-name leaf app-lisp-dir))
+             (excludes (lispm-package--exclude-dirs-for-source
+                        src output-dir stage-root final-app ci)))
         (unless (gethash src seen-src)
           (when-let* ((prev (gethash key seen-leaf)))
             (signal 'lispm-package-validation-error
@@ -645,23 +755,29 @@ Return a list of relative `.el' file paths to load in order."
                                   leaf prev src))))
           (puthash src t seen-src)
           (puthash key src seen-leaf)
-          (lispm-package--copy-entry src dest)
+          (lispm-package--copy-entry
+           src dest excludes seen-files app-lisp-dir ci "app file")
           (when (and (not (file-directory-p src))
                      (string-suffix-p ".el" leaf))
             (push leaf loaded)))))
     (nreverse loaded)))
 
-(defun lispm-package--stage-dependencies (spec deps-dir)
-  "Copy declared `:dependencies' from SPEC into DEPS-DIR."
+(defun lispm-package--stage-dependencies (spec deps-dir
+                                               &optional output-dir stage-root final-app)
+  "Copy declared `:dependencies' from SPEC into DEPS-DIR.
+OUTPUT-DIR, STAGE-ROOT, and FINAL-APP are excluded from recursive copies."
   (make-directory deps-dir t)
   (let ((base (lispm-package-spec-base-dir spec))
         (ci (lispm-package--case-insensitive-dir-p deps-dir))
         (seen-src (make-hash-table :test #'equal))
-        (seen-leaf (make-hash-table :test #'equal)))
+        (seen-leaf (make-hash-table :test #'equal))
+        (seen-files (make-hash-table :test #'equal)))
     (dolist (raw (lispm-package-spec-dependencies spec))
       (let* ((src (lispm-package--resolve-path raw base))
              (leaf (file-name-nondirectory (directory-file-name src)))
-             (key (lispm-package--collision-key leaf ci)))
+             (key (lispm-package--collision-key leaf ci))
+             (excludes (lispm-package--exclude-dirs-for-source
+                        src output-dir stage-root final-app ci)))
         (unless (gethash src seen-src)
           (when-let* ((prev (gethash key seen-leaf)))
             (signal 'lispm-package-validation-error
@@ -669,34 +785,36 @@ Return a list of relative `.el' file paths to load in order."
                                   leaf prev src))))
           (puthash src t seen-src)
           (puthash key src seen-leaf)
-          (lispm-package--copy-entry src (expand-file-name leaf deps-dir)))))))
+          (lispm-package--copy-entry
+           src (expand-file-name leaf deps-dir)
+           excludes seen-files deps-dir ci "dependency"))))))
 
-(defun lispm-package--stage-resources (spec resources-dir)
-  "Copy declared `:resources' from SPEC into RESOURCES-DIR."
+(defun lispm-package--stage-resources (spec resources-dir
+                                            &optional output-dir stage-root final-app)
+  "Copy declared `:resources' from SPEC into RESOURCES-DIR.
+OUTPUT-DIR, STAGE-ROOT, and FINAL-APP are excluded from recursive copies."
   (make-directory resources-dir t)
   (let ((base (lispm-package-spec-base-dir spec))
         (ci (lispm-package--case-insensitive-dir-p resources-dir))
-        (seen-dest (make-hash-table :test #'equal)))
+        (seen-files (make-hash-table :test #'equal)))
     (dolist (pair (lispm-package-spec-resources spec))
       (let* ((src (lispm-package--resolve-path (car pair) base))
              (rel (cdr pair))
-             (key (lispm-package--collision-key rel ci))
-             (dest (expand-file-name rel resources-dir)))
-        (when-let* ((prev (gethash key seen-dest)))
-          (signal 'lispm-package-validation-error
-                  (list (format "Duplicate resource destination %S (%s vs %s)"
-                                rel prev src))))
-        (puthash key src seen-dest)
-        (lispm-package--copy-entry src dest)))))
+             (dest (expand-file-name rel resources-dir))
+             (excludes (lispm-package--exclude-dirs-for-source
+                        src output-dir stage-root final-app ci)))
+        (lispm-package--copy-entry
+         src dest excludes seen-files resources-dir ci "resource")))))
 
-(defun lispm-package--clean-localized-plists (contents-dir)
-  "Remove runtime `InfoPlist.strings' under CONTENTS-DIR so `Info.plist' wins."
+(defun lispm-package--clean-localized-plists (contents-dir staged-app)
+  "Remove runtime `InfoPlist.strings' under CONTENTS-DIR inside STAGED-APP."
   (let ((res-dir (expand-file-name "Resources" contents-dir)))
     (when (file-directory-p res-dir)
       (dolist (lproj (directory-files res-dir t "\\.lproj\\'"))
         (when (file-directory-p lproj)
+          (lispm-package--materialize-if-external lproj staged-app)
           (let ((strings (expand-file-name "InfoPlist.strings" lproj)))
-            (when (file-exists-p strings)
+            (when (or (file-exists-p strings) (file-symlink-p strings))
               (delete-file strings))))))))
 
 (defun lispm-package--compile-launcher (spec sdk-dir staged-app)
@@ -729,6 +847,7 @@ Return a list of relative `.el' file paths to load in order."
     (unless codesign
       (signal 'lispm-package-build-error
               (list "codesign not found on macOS")))
+    (lispm-package--materialize-if-external emacs-bin staged-app)
     (lispm-package--run-tool
      codesign
      (list "--force" "--sign" "-"
@@ -757,20 +876,26 @@ Return a list of relative `.el' file paths to load in order."
                             spec-or-file))))))
 
 (defun lispm-package--assemble-bundle (spec runtime sdk-dir staged-app
-                                            compile-launcher sign)
+                                            compile-launcher sign
+                                            &optional output-dir stage-root final-app)
   "Populate STAGED-APP for SPEC using RUNTIME and SDK-DIR.
-COMPILE-LAUNCHER and SIGN control native launcher compilation and signing."
+COMPILE-LAUNCHER and SIGN control native launcher compilation and signing.
+OUTPUT-DIR, STAGE-ROOT, and FINAL-APP are excluded from recursive copies."
   (let* ((contents (expand-file-name "Contents" staged-app))
          (app-root (expand-file-name "Resources/app" contents))
          (init-dir (expand-file-name "init" app-root))
          (lisp-dir (expand-file-name "lisp" app-root))
+         (plist (expand-file-name "Info.plist" contents))
          (load-files nil))
     (lispm-package--copy-runtime runtime staged-app)
     (lispm-package--copy-sdk sdk-dir (expand-file-name "lispm-ui" lisp-dir))
     (setq load-files
-          (lispm-package--stage-app-files spec (expand-file-name "app" lisp-dir)))
-    (lispm-package--stage-dependencies spec (expand-file-name "deps" lisp-dir))
-    (lispm-package--stage-resources spec (expand-file-name "resources" app-root))
+          (lispm-package--stage-app-files
+           spec (expand-file-name "app" lisp-dir) output-dir stage-root final-app))
+    (lispm-package--stage-dependencies
+     spec (expand-file-name "deps" lisp-dir) output-dir stage-root final-app)
+    (lispm-package--stage-resources
+     spec (expand-file-name "resources" app-root) output-dir stage-root final-app)
     (make-directory init-dir t)
     (with-temp-file (expand-file-name "early-init.el" init-dir)
       (insert (lispm-package--render-early-init spec)))
@@ -784,13 +909,27 @@ COMPILE-LAUNCHER and SIGN control native launcher compilation and signing."
                     (concat "Resources/" (file-name-nondirectory src))
                     contents)
                    t)))
-    (lispm-package--update-info-plist
-     (expand-file-name "Info.plist" contents) spec)
-    (lispm-package--clean-localized-plists contents)
+    (lispm-package--materialize-if-external plist staged-app)
+    (lispm-package--update-info-plist plist spec)
+    (lispm-package--clean-localized-plists contents staged-app)
     (when compile-launcher
       (lispm-package--compile-launcher spec sdk-dir staged-app))
     (when (eq sign 'adhoc)
       (lispm-package--sign-adhoc spec staged-app))))
+
+(defun lispm-package--validate-non-overlapping-output (runtime output-dir final-app)
+  "Reject builds where OUTPUT-DIR or FINAL-APP overlaps the input RUNTIME."
+  (let ((ci (lispm-package--case-insensitive-dir-p
+             (or (and (file-directory-p output-dir) output-dir)
+                 (file-name-directory (directory-file-name output-dir))))))
+    (when (lispm-package--paths-overlap-p final-app runtime ci)
+      (signal 'lispm-package-validation-error
+              (list (format "Output bundle %s overlaps input Emacs runtime %s"
+                            final-app runtime))))
+    (when (lispm-package--path-within-p output-dir runtime ci)
+      (signal 'lispm-package-validation-error
+              (list (format "Output directory %s cannot be inside input Emacs runtime %s"
+                            output-dir runtime))))))
 
 ;;;###autoload
 (cl-defun lispm-package-build-macos (spec-or-file
@@ -832,6 +971,8 @@ to t on macOS and nil elsewhere.  Return the path to the built `.app'."
                      resolved-out))
          (stage-root nil))
     (lispm-package-validate-spec spec)
+    (lispm-package--validate-non-overlapping-output
+     resolved-runtime resolved-out final-app)
     (make-directory resolved-out t)
     (setq stage-root (make-temp-file
                       (expand-file-name ".lispm-package-stage-" resolved-out) t))
@@ -840,7 +981,8 @@ to t on macOS and nil elsewhere.  Return the path to the built `.app'."
                            (concat (lispm-package-spec-name spec) ".app")
                            stage-root)))
           (lispm-package--assemble-bundle
-           spec resolved-runtime resolved-sdk staged-app do-compile do-sign)
+           spec resolved-runtime resolved-sdk staged-app do-compile do-sign
+           resolved-out stage-root final-app)
           (when (file-exists-p final-app)
             (delete-directory final-app t))
           (rename-file staged-app final-app)

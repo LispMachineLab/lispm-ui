@@ -14,6 +14,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'subr-x)
+(require 'lispm-kit-app)
 (require 'lispm-package)
 
 (defconst lispm-package-test--repo
@@ -36,7 +37,7 @@
     (make-directory lisp t)
     (make-directory lproj t)
     (with-temp-file emacs-bin
-      (insert "#!/bin/sh\nexit 0\n"))
+      (insert (format "#!/bin/sh\necho \"GNU Emacs %s\"\nexit 0\n" ver)))
     (unless (eq system-type 'windows-nt)
       (set-file-modes emacs-bin #o755))
     (with-temp-file (expand-file-name "InfoPlist.strings" lproj)
@@ -664,6 +665,191 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
                   (should (string-match-p "OK|buf=t|native=nil|fx=Native launcher fixture"
                                           res))))))
         (delete-directory tmp t)))))
+
+(ert-deftest lispm-package-round2-state-mode-hook-and-unreadable-file ()
+  "Mode-hook state-file resolves before load, and unreadable files are preserved."
+  (let* ((tmp (make-temp-file "lispm-pkg-r2-state-" t))
+         (hook-file (expand-file-name "hook-state.eld" tmp))
+         (unreadable-file (expand-file-name "locked-state.eld" tmp))
+         (app-hook nil)
+         (app-locked nil))
+    (unwind-protect
+        (progn
+          (with-temp-file hook-file (insert "(:version 1 :state (:count 42))\n"))
+          (with-temp-file unreadable-file (insert "(:version 1 :state (:count 42))\n"))
+          ;; 1. Mode hook sets buffer-local filename used by :state-file lambda.
+          (defvar-local lispm-pkg-r2--hook-path nil)
+          (define-derived-mode lispm-pkg-r2-hook-mode lispm-ui-view-mode "R2Hook"
+            (setq-local lispm-pkg-r2--hook-path hook-file))
+          (lispm-kit-app-register
+           'lispm-pkg-r2-hook-app 'lispm-pkg-r2-hook-mode
+           :title "R2 Hook App"
+           :state-file (lambda () lispm-pkg-r2--hook-path)
+           :initial-state '(:count 0)
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-hook (lispm-kit-app-launch 'lispm-pkg-r2-hook-app))
+          (should (= (plist-get (lispm-kit-app-state app-hook) :count) 42))
+          (lispm-kit-app-dispatch app-hook (lambda (s) (plist-put s :count 43)))
+          (kill-buffer (lispm-kit-app-instance-buffer app-hook))
+          (setq app-hook nil)
+          (let ((saved (with-temp-buffer (insert-file-contents hook-file) (read (current-buffer)))))
+            (should (= (plist-get (plist-get saved :state) :count) 43)))
+          ;; 2. Mode-000 unreadable state file is NOT overwritten on exit.
+          (unless (eq system-type 'windows-nt)
+            (set-file-modes unreadable-file #o000)
+            (lispm-kit-app-register
+             'lispm-pkg-r2-locked-app 'lispm-ui-view-mode
+             :title "R2 Locked App"
+             :state-file unreadable-file
+             :initial-state '(:count 0)
+             :default-route 'home
+             :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+            (setq app-locked (lispm-kit-app-launch 'lispm-pkg-r2-locked-app))
+            (should (lispm-kit-app-instance-state-load-failed app-locked))
+            (lispm-kit-app-dispatch app-locked (lambda (s) (plist-put s :count 1)))
+            (lispm-kit-app--save-all-on-exit)
+            (kill-buffer (lispm-kit-app-instance-buffer app-locked))
+            (setq app-locked nil)
+            (set-file-modes unreadable-file #o644)
+            (let ((orig (with-temp-buffer
+                          (insert-file-contents unreadable-file)
+                          (read (current-buffer)))))
+              (should (= (plist-get (plist-get orig :state) :count) 42)))))
+      (when (file-exists-p unreadable-file)
+        (ignore-errors (set-file-modes unreadable-file #o644)))
+      (when (and app-hook (buffer-live-p (lispm-kit-app-instance-buffer app-hook)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-hook)))
+      (when (and app-locked (buffer-live-p (lispm-kit-app-instance-buffer app-locked)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-locked)))
+      (remhash 'lispm-pkg-r2-hook-app lispm-kit-app--registry)
+      (remhash 'lispm-pkg-r2-locked-app lispm-kit-app--registry)
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-package-round2-runtime-safety-staging-and-p2-checks ()
+  "Verify runtime overlap, external lproj safety, dot-files recursion, collisions, site-lisp, eln-cache, and probe exit."
+  (let* ((tmp (make-temp-file "lispm-pkg-r2-" t))
+         (runtime (lispm-package-test--make-mock-runtime tmp "31.1"))
+         (entry (expand-file-name "r2-entry.el" tmp)))
+    (unwind-protect
+        (progn
+          (with-temp-file entry
+            (insert ";;; r2-entry.el --- Entry -*- lexical-binding: t; -*-\n"
+                    "(defun r2-entry-start () (interactive) nil)\n"
+                    "(provide 'r2-entry)\n"))
+          ;; 1. Naming app "Emacs" into runtime's parent directory is rejected.
+          (let ((spec (lispm-package-make-spec
+                       `(:name "Emacs" :bundle-id "org.example.emacs-clash"
+                         :entry r2-entry-start :entry-file ,entry)
+                       tmp)))
+            (should-error
+             (lispm-package-build-macos
+              spec :runtime runtime :output-dir tmp
+              :sdk-dir lispm-package-test--repo :sign nil :compile-launcher nil)
+             :type 'lispm-package-validation-error))
+          ;; 2. External symlink English.lproj does not delete source InfoPlist.strings.
+          (unless (eq system-type 'windows-nt)
+            (let* ((ext-lproj (expand-file-name "ext.lproj" tmp))
+                   (ext-strings (expand-file-name "InfoPlist.strings" ext-lproj))
+                   (rt2 (lispm-package-test--make-mock-runtime
+                         (expand-file-name "rt2" tmp) "31.1"))
+                   (rt2-lproj (expand-file-name "Contents/Resources/English.lproj" rt2)))
+              (make-directory ext-lproj t)
+              (with-temp-file ext-strings (insert "CFBundleName = \"Source\";\n"))
+              (delete-directory rt2-lproj t)
+              (make-symbolic-link ext-lproj rt2-lproj)
+              (let ((built (lispm-package-build-macos
+                            (lispm-package-make-spec
+                             `(:name "SafeLproj" :bundle-id "org.example.safelproj"
+                               :entry r2-entry-start :entry-file ,entry)
+                             tmp)
+                            :runtime rt2 :output-dir (expand-file-name "out-lproj" tmp)
+                            :sdk-dir lispm-package-test--repo :sign nil :compile-launcher nil)))
+                (should (file-exists-p ext-strings))
+                (should-not (file-exists-p
+                             (expand-file-name "Contents/Resources/English.lproj/InfoPlist.strings"
+                                               built))))))
+          ;; 3. :files (".") with --output dist/ inside project does not recurse into staging.
+          (let* ((proj (expand-file-name "proj" tmp))
+                 (proj-entry (expand-file-name "main.el" proj))
+                 (proj-dist (expand-file-name "dist" proj)))
+            (make-directory proj t)
+            (with-temp-file proj-entry
+              (insert ";;; main.el --- Main -*- lexical-binding: t; -*-\n"
+                      "(defun proj-main () (interactive) nil)\n"
+                      "(provide 'main)\n"))
+            (let ((built (lispm-package-build-macos
+                          (lispm-package-make-spec
+                           `(:name "ProjApp" :bundle-id "org.example.projapp"
+                             :entry proj-main :entry-file "main.el" :files ("."))
+                           proj)
+                          :runtime runtime :output-dir proj-dist
+                          :sdk-dir lispm-package-test--repo :sign nil :compile-launcher nil)))
+              (should (file-directory-p built))
+              (should-not (file-exists-p
+                           (expand-file-name "Contents/Resources/app/lisp/app/proj/dist"
+                                             built)))))
+          ;; 4. Resource collisions across directory + file and normalized ./ paths.
+          (let ((ed (expand-file-name "ed" tmp))
+                (dup (expand-file-name "dup.txt" tmp)))
+            (make-directory ed t)
+            (with-temp-file (expand-file-name "text.txt" ed) (insert "1"))
+            (with-temp-file dup (insert "2"))
+            (should-error
+             (lispm-package--stage-resources
+              (lispm-package-make-spec
+               `(:name "Col1" :bundle-id "org.example.col1" :entry foo
+                 :resources ((,ed . "editions") (,dup . "editions/text.txt")))
+               tmp)
+              (expand-file-name "res-col1" tmp))
+             :type 'lispm-package-validation-error)
+            (should-error
+             (lispm-package--stage-resources
+              (lispm-package-make-spec
+               `(:name "Col2" :bundle-id "org.example.col2" :entry foo
+                 :resources ((,dup . "editions/text.txt") (,dup . "editions/./text.txt")))
+               tmp)
+              (expand-file-name "res-col2" tmp))
+             :type 'lispm-package-validation-error))
+          ;; 5. App moved under a parent named `site-lisp' still loads cl-lib and redirects eln-cache.
+          (let* ((site-parent (expand-file-name "site-lisp" tmp))
+                 (built (lispm-package-build-macos
+                         (lispm-package-make-spec
+                          `(:name "SiteLispApp" :bundle-id "org.example.sitelisp"
+                            :entry r2-entry-start :entry-file ,entry)
+                          tmp)
+                         :runtime runtime :output-dir (expand-file-name "out-sl" tmp)
+                         :sdk-dir lispm-package-test--repo :sign nil :compile-launcher nil))
+                 (moved (expand-file-name "SiteLispApp.app" site-parent))
+                 (home (expand-file-name "sl-home" tmp))
+                 (state (expand-file-name "sl-state" tmp)))
+            (make-directory site-parent t)
+            (make-directory home t)
+            (rename-file built moved)
+            (let ((res (lispm-package-test--run-bundled-emacs
+                        moved home state
+                        (prin1-to-string
+                         '(progn
+                            (require 'cl-lib)
+                            (princ (format "OK|cl=%S|eln=%s\n"
+                                           (featurep 'cl-lib)
+                                           (if (boundp 'native-comp-eln-load-path)
+                                               (car native-comp-eln-load-path)
+                                             "none"))))))))
+              (should (eql (car res) 0))
+              (should (string-match-p "OK|cl=t|" (cdr res)))
+              (when (fboundp 'startup-redirect-eln-cache)
+                (should (string-match-p "sl-state" (cdr res))))))
+          ;; 6. On macOS, a runtime whose --version exits 42 fails preflight.
+          (when (eq system-type 'darwin)
+            (let ((bad-probe (lispm-package-test--make-mock-runtime
+                              (expand-file-name "badprobe" tmp) "31.1")))
+              (with-temp-file (expand-file-name "Contents/MacOS/Emacs" bad-probe)
+                (insert "#!/bin/sh\nexit 42\n"))
+              (set-file-modes (expand-file-name "Contents/MacOS/Emacs" bad-probe) #o755)
+              (should-error (lispm-package-validate-runtime bad-probe)
+                            :type 'lispm-package-runtime-error))))
+      (delete-directory tmp t))))
 
 (provide 'lispm-package-test)
 ;;; lispm-package-test.el ends here

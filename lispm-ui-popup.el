@@ -60,12 +60,85 @@ text terminal, which Emacs 31 shows: outlined in lines Emacs draws round
 them, see `standard-display-unicode-special-glyphs'."
   (and (not (display-graphic-p)) (lispm-ui-tty-p) (featurep 'tty-child-frames)))
 
-(defun lispm-ui-popup-make-frame (parent)
+(defconst lispm-ui-popup--repaint-delays '(0.02 0.08)
+  "Seconds after `lispm-ui-popup-show' to repaint on GTK and Wayland backends.
+Wayland and XWayland compositors such as Hyprland deliver `map-event',
+`size-allocate', and `ConfigureNotify' asynchronously after
+`make-frame-visible'; Emacs's Cairo backends then recreate the child
+frame's surface while modal loops are already blocked in `read-event',
+which does not run `redisplay'.  Two short passes cover both a normal
+compositor frame tick and a slower round-trip.")
+
+(defun lispm-ui-popup--shadow-supported-p (parent)
+  "Return non-nil when a shadow child frame can sit behind a popup of PARENT.
+Text terminals cast no shadow, and PGTK on Wayland stacks child frames
+in creation order because `raise-frame' cannot reorder them."
+  (and (not (lispm-ui-tty-p parent))
+       (not (eq (framep parent) 'pgtk))))
+
+(defun lispm-ui-popup--async-repaint-p (parent)
+  "Return non-nil when popups over PARENT need deferred repaint passes.
+PGTK on Wayland and GTK3 on X11/XWayland map and resize child frames
+asynchronously after `make-frame-visible'."
+  (and (not noninteractive)
+       (memq (framep parent) '(pgtk x))
+       t))
+
+(defun lispm-ui-popup--cancel-repaint (frame)
+  "Cancel any pending deferred repaint timers attached to popup FRAME."
+  (when (frame-live-p frame)
+    (dolist (timer (frame-parameter frame 'lispm-ui-popup--repaint-timers))
+      (when (timerp timer)
+        (cancel-timer timer)))
+    (set-frame-parameter frame 'lispm-ui-popup--repaint-timers nil)))
+
+(defun lispm-ui-popup--repaint (frame)
+  "Ensure visible popup FRAME holds its requested size and is painted."
+  (when (and (frame-live-p frame) (frame-visible-p frame))
+    (when-let* ((size (frame-parameter frame 'lispm-ui-popup-size)))
+      (unless (and (= (frame-text-width frame) (car size))
+                   (= (frame-text-height frame) (cdr size)))
+        (lispm-ui-popup-set-size frame (car size) (cdr size))))
+    (redraw-frame frame)
+    (redisplay t)))
+
+(defun lispm-ui-popup--schedule-repaint (frame)
+  "Schedule deferred repaint passes for popup FRAME on async backends."
+  (lispm-ui-popup--cancel-repaint frame)
+  (when (lispm-ui-popup--async-repaint-p (frame-parent frame))
+    (set-frame-parameter
+     frame 'lispm-ui-popup--repaint-timers
+     (mapcar (lambda (delay)
+               (run-with-timer delay nil #'lispm-ui-popup--repaint frame))
+             lispm-ui-popup--repaint-delays))))
+
+(defun lispm-ui-popup--frame-size-params (parent width height)
+  "Return initial `width' and `height' frame parameters for PARENT.
+When WIDTH and HEIGHT are given, use `text-pixels' on graphical frames
+and character cells on text terminals; otherwise use the default size."
+  (cond
+   ((and width height (lispm-ui-tty-p parent))
+    `((width . ,width) (height . ,height)))
+   ((and width height)
+    `((width . (text-pixels . ,width))
+      (height . (text-pixels . ,height))))
+   (t
+    '((width . 20) (height . 2)))))
+
+(defun lispm-ui-popup-make-frame (parent &optional width height)
   "Return a hidden child frame of PARENT with a buffer of its own.
-It takes no focus, and hooks run for new frames do not see it."
+It takes no focus, and hooks run for new frames do not see it.
+When WIDTH and HEIGHT are given, create the frame at that size so GTK
+and Wayland backends do not need to resize it from a placeholder size
+before its first paint."
   (let* ((buffer (generate-new-buffer " *lispm-ui-popup*"))
          (frame (let ((after-make-frame-functions nil)
-                      (before-make-frame-hook nil))
+                      (before-make-frame-hook nil)
+                      (window-min-width 1)
+                      (window-safe-min-width 1)
+                      (window-min-height 1)
+                      (window-safe-min-height 1)
+                      (frame-resize-pixelwise t))
                   (make-frame
                    `((parent-frame . ,parent)
                      (minibuffer . nil) (no-accept-focus . t) (no-focus-on-map . t)
@@ -80,7 +153,9 @@ It takes no focus, and hooks run for new frames do not see it."
                      (desktop-dont-save . t) (visibility . nil)
                      (background-color . ,(lispm-ui-color :chrome))
                      (foreground-color . ,(lispm-ui-color :text))
-                     (width . 20) (height . 2))))))
+                     ,@(lispm-ui-popup--frame-size-params parent width height))))))
+    (when (and width height)
+      (set-frame-parameter frame 'lispm-ui-popup-size (cons width height)))
     (with-current-buffer buffer
       (setq-local mode-line-format nil
                   header-line-format nil
@@ -99,8 +174,9 @@ It takes no focus, and hooks run for new frames do not see it."
     frame))
 
 (defun lispm-ui-popup-dispose (frame)
-  "Delete popup FRAME, its shadow and its buffer."
+  "Delete popup FRAME, its shadow, its repaint timers and its buffer."
   (when (frame-live-p frame)
+    (lispm-ui-popup--cancel-repaint frame)
     (let ((buffer (window-buffer (frame-root-window frame)))
           (shadow (frame-parameter frame 'lispm-ui-popup-shadow)))
       (when (frame-live-p shadow)
@@ -205,7 +281,7 @@ display draws at FRAME's edge."
                           (max 0 (min x (- (frame-pixel-width parent) (frame-pixel-width frame) 2)))
                           (max 0 (min y (- (frame-pixel-height parent)
                                            (frame-pixel-height frame) 2)))))
-    (when (and shadow (not (lispm-ui-tty-p parent)))
+    (when (and shadow (lispm-ui-popup--shadow-supported-p parent))
       (when-let* ((old (frame-parameter frame 'lispm-ui-popup-shadow)))
         (when (frame-live-p old)
           (delete-frame old t))
@@ -218,7 +294,8 @@ display draws at FRAME's edge."
       (when (frame-live-p shadow-frame)
         (raise-frame shadow-frame)))
     (when (frame-live-p frame)
-      (raise-frame frame))))
+      (raise-frame frame)
+      (lispm-ui-popup--schedule-repaint frame))))
 
 (provide 'lispm-ui-popup)
 ;;; lispm-ui-popup.el ends here

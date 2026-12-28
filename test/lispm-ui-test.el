@@ -96,6 +96,7 @@ every `lispm-ui-*' part."
                              (not (string-prefix-p "lispm-llm-provider" feature))
                              (not (string-prefix-p "lispm-finder" feature))
                              (not (string-prefix-p "lispm-prebuilt" feature))
+                             (not (string-prefix-p "lispm-package" feature))
                              (format "%s requires %s" (file-name-nondirectory file) feature))))))))
   (let ((main (with-temp-buffer
                 (insert-file-contents (expand-file-name "lispm-ui.el" lispm-ui-test--directory))

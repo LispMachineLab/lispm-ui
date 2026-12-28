@@ -238,6 +238,14 @@ and declarative application shells:
                               `((:key cnt :label "Count" :value ,(format "%s" (plist-get state :count)))))))))
 #+end_src
 
+* Standalone packaging
+
+=lispm-package.el= builds relocatable macOS =.app= bundles from LispM UI entry
+points (plain interactive commands or ~lispm-kit-define-app~ apps) with an
+embedded GNU Emacs 30.1+ runtime, isolated ~load-path~, bundled resources, and
+per-app writable state.  See [[file:PACKAGING.org][PACKAGING.org]] for manifest format, batch build
+commands, and macOS Developer ID signing and notarization instructions.
+
 * Testing
 
 =make test compile= runs the tests and byte-compiles the sources, warnings counted as errors.

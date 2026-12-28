@@ -163,6 +163,44 @@ commands via `lispm-kit-define-commands', and interactive launcher NAME."
          (lispm-kit-app-launch ',name))
        ',name)))
 
+;;;; Standalone Bundle Runtime
+
+(defvar lispm-kit-app-bundle-directory nil
+  "Root directory of the running standalone application bundle, or nil.")
+
+(defvar lispm-kit-app-resources-directory nil
+  "Directory containing bundled read-only application resources, or nil.")
+
+(defvar lispm-kit-app-state-directory nil
+  "Writable per-application state directory for standalone runs, or nil.")
+
+(defun lispm-kit-app-standalone-p ()
+  "Return non-nil when running inside a packaged standalone application."
+  (and (stringp lispm-kit-app-bundle-directory)
+       (not (string-empty-p lispm-kit-app-bundle-directory))))
+
+(defun lispm-kit-app-resource-file (relative-path &optional fallback-dir)
+  "Resolve RELATIVE-PATH inside the bundled resources directory.
+When not running from a standalone bundle, resolve relative to
+FALLBACK-DIR (defaulting to `default-directory')."
+  (let ((base (or (and (stringp lispm-kit-app-resources-directory)
+                       (not (string-empty-p lispm-kit-app-resources-directory))
+                       lispm-kit-app-resources-directory)
+                  fallback-dir
+                  default-directory)))
+    (expand-file-name relative-path base)))
+
+(defun lispm-kit-app-state-file (relative-path &optional fallback-dir)
+  "Resolve RELATIVE-PATH inside the writable application state directory.
+When not running from a standalone bundle, resolve relative to
+FALLBACK-DIR (defaulting to `user-emacs-directory')."
+  (let ((base (or (and (stringp lispm-kit-app-state-directory)
+                       (not (string-empty-p lispm-kit-app-state-directory))
+                       lispm-kit-app-state-directory)
+                  fallback-dir
+                  user-emacs-directory)))
+    (expand-file-name relative-path base)))
+
 ;;;; Persistence (.eld safe I/O + schema migration)
 
 (defun lispm-kit-app--resolve-state-file (spec)
@@ -171,7 +209,11 @@ commands via `lispm-kit-define-commands', and interactive launcher NAME."
     (when raw
       (let ((path (if (functionp raw) (funcall raw) raw)))
         (when (and (stringp path) (not (string-empty-p path)))
-          (expand-file-name path))))))
+          (if (and (not (file-name-absolute-p path))
+                   (stringp lispm-kit-app-state-directory)
+                   (not (string-empty-p lispm-kit-app-state-directory)))
+              (expand-file-name path lispm-kit-app-state-directory)
+            (expand-file-name path)))))))
 
 (defun lispm-kit-app--merge-plist (base over)
   "Return fresh plist starting from BASE with OVER keys overriding."
@@ -606,6 +648,22 @@ commands via `lispm-kit-define-commands', and interactive launcher NAME."
   "Open Command Palette for the active LispM App."
   (interactive)
   (when lispm-kit-app--current (lispm-kit-app-open-palette lispm-kit-app--current)))
+
+(defun lispm-kit-app--save-all-on-exit ()
+  "Persist state for every live `lispm-kit-app' instance before Emacs exits."
+  (dolist (buf (buffer-list))
+    (when (buffer-live-p buf)
+      (let ((app (buffer-local-value 'lispm-kit-app--current buf)))
+        (when (and (lispm-kit-app-instance-p app)
+                   (not (lispm-kit-app-instance-closed app))
+                   (lispm-kit-app-spec-state-file
+                    (lispm-kit-app-instance-spec app)))
+          (condition-case err
+              (lispm-kit-app-save-state app)
+            (file-error
+             (message "lispm-kit-app: failed to save state on exit (%S)" err))))))))
+
+(add-hook 'kill-emacs-hook #'lispm-kit-app--save-all-on-exit)
 
 (provide 'lispm-kit-app)
 ;;; lispm-kit-app.el ends here

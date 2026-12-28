@@ -1,0 +1,364 @@
+;;; lispm-package-test.el --- Tests for standalone app packaging -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Ryan.K
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+;; Verify `lispm-package' manifest validation, early failure on missing
+;; assets/runtimes, relocatable `.app' bundle generation, isolated load-path,
+;; bundle-relative resources, plain interactive and `lispm-kit-define-app'
+;; entry points, and state persistence across quit and reopen.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'subr-x)
+(require 'lispm-package)
+
+(defconst lispm-package-test--repo
+  (file-name-as-directory
+   (expand-file-name
+    ".."
+    (file-name-directory (or load-file-name buffer-file-name))))
+  "Root directory of the `lispm-ui' repository.")
+
+(defun lispm-package-test--make-mock-runtime (parent &optional version)
+  "Create a minimal mock `Emacs.app' runtime in PARENT with VERSION."
+  (let* ((app (expand-file-name "Emacs.app" parent))
+         (contents (expand-file-name "Contents" app))
+         (macos (expand-file-name "MacOS" contents))
+         (lisp (expand-file-name "Resources/lisp" contents))
+         (ver (or version "31.1")))
+    (make-directory macos t)
+    (make-directory lisp t)
+    (with-temp-file (expand-file-name "Emacs" macos)
+      (insert "#!/bin/sh\nexit 0\n"))
+    (with-temp-file (expand-file-name "Info.plist" contents)
+      (insert "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+              "<plist version=\"1.0\">\n"
+              "<dict>\n"
+              "\t<key>CFBundleName</key>\n\t<string>Emacs</string>\n"
+              "\t<key>CFBundleIdentifier</key>\n\t<string>org.gnu.Emacs</string>\n"
+              (format "\t<key>CFBundleShortVersionString</key>\n\t<string>%s</string>\n" ver)
+              "\t<key>CFBundleIconName</key>\n\t<string>Emacs</string>\n"
+              "</dict>\n"
+              "</plist>\n"))
+    app))
+
+(defun lispm-package-test--run-bundled-emacs (app-bundle home-dir state-dir eval-form)
+  "Run a clean batch Emacs loading APP-BUNDLE's init files and EVAL-FORM.
+Uses HOME-DIR and STATE-DIR for environment isolation and returns
+`(EXIT-CODE . OUTPUT)'."
+  (let* ((emacs-exe (expand-file-name invocation-name invocation-directory))
+         (early (expand-file-name "Contents/Resources/app/init/early-init.el" app-bundle))
+         (init (expand-file-name "Contents/Resources/app/init/init.el" app-bundle))
+         (process-environment
+          (append (list (concat "HOME=" home-dir)
+                        (concat "LISPM_APP_STATE_DIR=" state-dir)
+                        "EMACSLOADPATH="
+                        "XDG_DATA_HOME=")
+                  (seq-remove
+                   (lambda (entry)
+                     (string-match-p
+                      "\\`\\(?:HOME\\|LISPM_APP_STATE_DIR\\|EMACSLOADPATH\\|XDG_DATA_HOME\\)="
+                      entry))
+                   process-environment))))
+    (let ((default-directory home-dir))
+      (with-temp-buffer
+        (let ((code (call-process emacs-exe nil t nil
+                                  "-Q" "--batch"
+                                  "-l" early
+                                  "-l" init
+                                  "--eval" eval-form)))
+          (cons code (buffer-string)))))))
+
+(ert-deftest lispm-package-spec-validation-rejects-bad-fields ()
+  "Invalid names, bundle IDs, and entry symbols signal validation errors."
+  (should-error
+   (lispm-package-make-spec '(:name "" :bundle-id "org.example.app" :entry foo))
+   :type 'lispm-package-validation-error)
+  (should-error
+   (lispm-package-make-spec '(:name "Bad/Name" :bundle-id "org.example.app" :entry foo))
+   :type 'lispm-package-validation-error)
+  (should-error
+   (lispm-package-make-spec '(:name "Good" :bundle-id "not-reverse-dns" :entry foo))
+   :type 'lispm-package-validation-error)
+  (should-error
+   (lispm-package-make-spec '(:name "Good" :bundle-id "org.example.app" :entry :kw))
+   :type 'lispm-package-validation-error)
+  (let ((spec (lispm-package-make-spec
+               '(:name "Tractatus"
+                 :bundle-id "org.example.tractatus"
+                 :entry tractatus-open
+                 :resources ("editions/en.txt" ("editions/de.txt" . "de.txt"))))))
+    (should (lispm-package-spec-p spec))
+    (should (equal (lispm-package-spec-version spec) "0.1.0"))
+    (should (equal (lispm-package-spec-resources spec)
+                   '(("editions/en.txt" . "en.txt")
+                     ("editions/de.txt" . "de.txt"))))))
+
+(ert-deftest lispm-package-fails-early-naming-all-missing-assets ()
+  "Build fails before writing output and names every missing asset."
+  (let* ((tmp (make-temp-file "lispm-pkg-missing-" t))
+         (runtime (lispm-package-test--make-mock-runtime tmp "31.1"))
+         (out-dir (expand-file-name "dist" tmp)))
+    (unwind-protect
+        (let* ((spec (lispm-package-make-spec
+                      '(:name "Broken"
+                        :bundle-id "org.example.broken"
+                        :icon "missing.icns"
+                        :entry broken-start
+                        :entry-file "missing-entry.el"
+                        :dependencies ("missing-dep.el")
+                        :resources ("missing-res.txt"))
+                      tmp))
+               (err (should-error
+                     (lispm-package-build-macos
+                      spec
+                      :runtime runtime
+                      :output-dir out-dir
+                      :sdk-dir lispm-package-test--repo
+                      :sign nil
+                      :compile-launcher nil)
+                     :type 'lispm-package-missing-asset-error))
+               (msg (cadr err)))
+          (should (string-match-p "missing\\.icns" msg))
+          (should (string-match-p "missing-entry\\.el" msg))
+          (should (string-match-p "missing-dep\\.el" msg))
+          (should (string-match-p "missing-res\\.txt" msg))
+          (should-not (file-exists-p (expand-file-name "Broken.app" out-dir))))
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-package-fails-early-on-invalid-or-old-runtime ()
+  "Missing, incomplete, or pre-30.1 Emacs runtimes signal runtime errors."
+  (let ((tmp (make-temp-file "lispm-pkg-rt-" t)))
+    (unwind-protect
+        (progn
+          (should-error
+           (lispm-package-validate-runtime (expand-file-name "NoSuch.app" tmp))
+           :type 'lispm-package-runtime-error)
+          (let ((incomplete (expand-file-name "Incomplete.app" tmp)))
+            (make-directory incomplete t)
+            (let ((err (should-error (lispm-package-validate-runtime incomplete)
+                                     :type 'lispm-package-runtime-error)))
+              (should (string-match-p "Contents/MacOS/Emacs" (cadr err)))
+              (should (string-match-p "Contents/Resources/lisp" (cadr err)))))
+          (let* ((old (lispm-package-test--make-mock-runtime tmp "29.4"))
+                 (err (should-error (lispm-package-validate-runtime old)
+                                    :type 'lispm-package-runtime-error)))
+            (should (string-match-p "29\\.4" (cadr err)))
+            (should (string-match-p "30\\.1" (cadr err)))))
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-package-hello-counter-relocates-and-loads-fixture ()
+  "Packaged hello-counter runs from a path with spaces, loads fixture, and works."
+  (let* ((tmp (make-temp-file "lispm-pkg-counter-" t))
+         (runtime (lispm-package-test--make-mock-runtime tmp "31.1"))
+         (out-dir (expand-file-name "build-out" tmp))
+         (fixture (expand-file-name "greeting.txt" tmp))
+         (icon (expand-file-name "Counter.icns" tmp))
+         (relocated-dir (expand-file-name "Clean Account With Spaces" tmp))
+         (clean-home (expand-file-name "clean-home" tmp))
+         (state-dir (expand-file-name "app-state" tmp)))
+    (unwind-protect
+        (progn
+          (with-temp-file fixture (insert "Hello from bundle fixture!\n"))
+          (with-temp-file icon (insert "ICNS"))
+          (make-directory clean-home t)
+          (let* ((spec (lispm-package-make-spec
+                        `(:name "Hello Counter"
+                          :bundle-id "org.lispmachinelab.hello-counter"
+                          :version "1.2.3"
+                          :icon ,icon
+                          :entry lispm-ui-example-counter
+                          :entry-file ,(expand-file-name "examples/hello-counter.el"
+                                                         lispm-package-test--repo)
+                          :resources ((,fixture . "fixtures/greeting.txt"))
+                          :look classic)
+                        tmp))
+                 (built (lispm-package-build-macos
+                         spec
+                         :runtime runtime
+                         :output-dir out-dir
+                         :sdk-dir lispm-package-test--repo
+                         :sign nil
+                         :compile-launcher nil))
+                 (moved (expand-file-name "Hello Counter.app" relocated-dir)))
+            (should (file-directory-p built))
+            (should (file-exists-p
+                     (expand-file-name "Contents/Resources/Counter.icns" built)))
+            (let ((plist-text
+                   (with-temp-buffer
+                     (insert-file-contents
+                      (expand-file-name "Contents/Info.plist" built))
+                     (buffer-string))))
+              (should (string-match-p "org\\.lispmachinelab\\.hello-counter" plist-text))
+              (should (string-match-p "Counter\\.icns" plist-text))
+              (should-not (string-match-p "CFBundleIconName" plist-text)))
+            ;; Move bundle into a directory containing spaces and delete build dir.
+            (make-directory relocated-dir t)
+            (rename-file built moved)
+            (delete-directory out-dir t)
+            (let* ((probe
+                    (prin1-to-string
+                     '(progn
+                        (run-hooks 'emacs-startup-hook)
+                        (let* ((buf (get-buffer "*Counter*"))
+                               (app (and buf (buffer-local-value 'lispm-kit-app--current buf)))
+                               (res-path (lispm-kit-app-resource-file "fixtures/greeting.txt"))
+                               (res-text (with-temp-buffer
+                                           (insert-file-contents res-path)
+                                           (string-trim (buffer-string)))))
+                          (with-current-buffer buf
+                            (call-interactively #'lispm-ui-example-counter-inc)
+                            (call-interactively #'lispm-ui-example-counter-inc))
+                          (princ
+                           (format "OK|standalone=%S|ui=%s|fixture=%s|count=%d\n"
+                                   (lispm-kit-app-standalone-p)
+                                   lispm-ui-directory
+                                   res-text
+                                   (plist-get (lispm-kit-app-state app) :count)))))))
+                   (res (lispm-package-test--run-bundled-emacs
+                         moved clean-home state-dir probe)))
+              (should (eql (car res) 0))
+              (should (string-match-p "OK|standalone=t|" (cdr res)))
+              (should (string-match-p "Clean Account With Spaces/Hello Counter\\.app" (cdr res)))
+              (should (string-match-p "fixture=Hello from bundle fixture!" (cdr res)))
+              (should (string-match-p "count=5" (cdr res))))))
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-package-define-app-entry-and-state-persists-across-reopen ()
+  "A `lispm-kit-define-app' entry loads deps and recovers state after quit."
+  (let* ((tmp (make-temp-file "lispm-pkg-stateful-" t))
+         (runtime (lispm-package-test--make-mock-runtime tmp "31.1"))
+         (out-dir (expand-file-name "dist" tmp))
+         (moved-dir (expand-file-name "User Space Dir" tmp))
+         (clean-home (expand-file-name "home" tmp))
+         (state-dir (expand-file-name "state" tmp))
+         (dep-file (expand-file-name "helper-dep.el" tmp))
+         (app-file (expand-file-name "stateful-demo.el" tmp)))
+    (unwind-protect
+        (progn
+          (make-directory clean-home t)
+          (with-temp-file dep-file
+            (insert ";;; helper-dep.el --- Dep -*- lexical-binding: t; -*-\n"
+                    "(defun helper-dep-magic () 42)\n"
+                    "(provide 'helper-dep)\n"))
+          (with-temp-file app-file
+            (insert ";;; stateful-demo.el --- Stateful app -*- lexical-binding: t; -*-\n"
+                    "(require 'lispm-ui)\n"
+                    "(require 'helper-dep)\n"
+                    "(lispm-kit-define-app stateful-demo-app\n"
+                    "  :title \"Stateful Demo\"\n"
+                    "  :version \"1.0.0\"\n"
+                    "  :state-file \"demo-state.eld\"\n"
+                    "  :initial-state '(:count 0)\n"
+                    "  :default-route 'home\n"
+                    "  :routes `((home :label \"Home\"\n"
+                    "                  :render ,(lambda (_app state _p)\n"
+                    "                             (insert (format \"Count: %d\" (plist-get state :count)))))))\n"
+                    "(provide 'stateful-demo)\n"))
+          (let* ((spec (lispm-package-make-spec
+                        `(:name "Stateful Demo"
+                          :bundle-id "org.lispmachinelab.stateful-demo"
+                          :entry stateful-demo-app
+                          :entry-file ,app-file
+                          :dependencies (,dep-file))
+                        tmp))
+                 (built (lispm-package-build-macos
+                         spec
+                         :runtime runtime
+                         :output-dir out-dir
+                         :sdk-dir lispm-package-test--repo
+                         :sign nil
+                         :compile-launcher nil))
+                 (moved (expand-file-name "Stateful Demo.app" moved-dir)))
+            (make-directory moved-dir t)
+            (rename-file built moved)
+            ;; First run: verify dep works, mutate state to 42, and quit.
+            (let ((run1 (lispm-package-test--run-bundled-emacs
+                         moved clean-home state-dir
+                         (prin1-to-string
+                          '(progn
+                             (run-hooks 'emacs-startup-hook)
+                             (let* ((buf (get-buffer "*Stateful Demo*"))
+                                    (app (buffer-local-value 'lispm-kit-app--current buf)))
+                               (lispm-kit-app-dispatch
+                                app (lambda (s) (plist-put s :count (helper-dep-magic))))
+                               (run-hooks 'kill-emacs-hook)
+                               (princ (format "RUN1=%d\n"
+                                              (plist-get (lispm-kit-app-state app) :count)))))))))
+              (should (eql (car run1) 0))
+              (should (string-match-p "RUN1=42" (cdr run1)))
+              (should (file-exists-p (expand-file-name "demo-state.eld" state-dir))))
+            ;; Second run: reopen and verify persisted state (42) is recovered.
+            (let ((run2 (lispm-package-test--run-bundled-emacs
+                         moved clean-home state-dir
+                         (prin1-to-string
+                          '(progn
+                             (run-hooks 'emacs-startup-hook)
+                             (let* ((buf (get-buffer "*Stateful Demo*"))
+                                    (app (buffer-local-value 'lispm-kit-app--current buf)))
+                               (princ (format "RUN2=%d\n"
+                                              (plist-get (lispm-kit-app-state app) :count)))))))))
+              (should (eql (car run2) 0))
+              (should (string-match-p "RUN2=42" (cdr run2))))))
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-package-batch-cli-builds-and-reports-errors ()
+  "Batch CLI builds from a manifest file and exits non-zero on missing assets."
+  (let* ((tmp (make-temp-file "lispm-pkg-cli-" t))
+         (runtime (lispm-package-test--make-mock-runtime tmp "31.1"))
+         (out-dir (expand-file-name "out" tmp))
+         (manifest (expand-file-name "app.eld" tmp))
+         (bad-manifest (expand-file-name "bad.eld" tmp))
+         (emacs-exe (expand-file-name invocation-name invocation-directory)))
+    (unwind-protect
+        (progn
+          (with-temp-file manifest
+            (prin1 `(:name "CLI Counter"
+                     :bundle-id "org.lispmachinelab.cli-counter"
+                     :entry lispm-ui-example-counter
+                     :entry-file ,(expand-file-name "examples/hello-counter.el"
+                                                    lispm-package-test--repo))
+                   (current-buffer)))
+          (with-temp-file bad-manifest
+            (prin1 '(:name "Bad CLI"
+                     :bundle-id "org.lispmachinelab.bad-cli"
+                     :entry lispm-ui-example-counter
+                     :entry-file "nonexistent-entry.el")
+                   (current-buffer)))
+          (with-temp-buffer
+            (let ((code (call-process emacs-exe nil t nil
+                                      "-Q" "--batch"
+                                      "-L" lispm-package-test--repo
+                                      "-l" "lispm-package"
+                                      "-f" "lispm-package-batch-build"
+                                      "--"
+                                      "--manifest" manifest
+                                      "--runtime" runtime
+                                      "--output" out-dir
+                                      "--no-sign"
+                                      "--no-launcher")))
+              (should (eql code 0))
+              (should (file-directory-p
+                       (expand-file-name "CLI Counter.app" out-dir)))))
+          (with-temp-buffer
+            (let ((code (call-process emacs-exe nil t nil
+                                      "-Q" "--batch"
+                                      "-L" lispm-package-test--repo
+                                      "-l" "lispm-package"
+                                      "-f" "lispm-package-batch-build"
+                                      "--"
+                                      "--manifest" bad-manifest
+                                      "--runtime" runtime
+                                      "--output" out-dir
+                                      "--no-sign"
+                                      "--no-launcher")))
+              (should (eql code 1))
+              (should (string-match-p "nonexistent-entry\\.el" (buffer-string))))))
+      (delete-directory tmp t))))
+
+(provide 'lispm-package-test)
+;;; lispm-package-test.el ends here

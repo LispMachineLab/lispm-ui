@@ -1,0 +1,846 @@
+;;; lispm-package.el --- Standalone application packager for LispM UI -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Ryan.K
+
+;; Author: Ryan.K
+;; URL: https://github.com/LispMachineLab/lispm-ui
+;; Version: 0.1.0
+;; Package-Requires: ((emacs "30.1"))
+;; Keywords: tools, convenience
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;; This file is not part of GNU Emacs.
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU Affero General Public License as published
+;; by the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU Affero General Public License for more details.
+
+;; You should have received a copy of the GNU Affero General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;; Build relocatable standalone applications from LispM UI entry points,
+;; starting with macOS `.app' bundles.
+;;
+;; A packaged app embeds a compatible GNU Emacs 30.1+ runtime, LispM UI,
+;; the app's own Lisp sources, declared dependencies, and read-only
+;; resources.  It launches with an isolated `load-path' and app-specific
+;; writable state under ~/Library/Application Support/<bundle-id>/ (or
+;; $LISPM_APP_STATE_DIR), independent of user Emacs init files and the
+;; build machine's checkout.
+;;
+;; Batch usage:
+;;
+;;   Emacs command:
+;;   `emacs' -Q --batch -L . -l lispm-package -f lispm-package-batch-build -- \
+;;     --manifest app.eld --runtime /Applications/Emacs.app --output dist/
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'lispm-ui-base)
+
+;;;; Conditions
+
+(define-error 'lispm-package-error "LispM package error")
+(define-error 'lispm-package-validation-error
+              "Invalid LispM package specification" 'lispm-package-error)
+(define-error 'lispm-package-missing-asset-error
+              "Missing LispM package dependency or asset" 'lispm-package-error)
+(define-error 'lispm-package-runtime-error
+              "Invalid or incompatible Emacs runtime" 'lispm-package-error)
+(define-error 'lispm-package-build-error
+              "Failed to build standalone bundle" 'lispm-package-error)
+
+;;;; Data Model & Predicates
+
+(defconst lispm-package-minimum-emacs-version "30.1"
+  "Minimum GNU Emacs version required by packaged LispM UI applications.")
+
+(cl-defstruct (lispm-package-spec
+               (:constructor lispm-package-spec--create)
+               (:copier nil)
+               (:predicate lispm-package-spec-p))
+  name
+  bundle-id
+  (version "0.1.0" :type string)
+  icon
+  entry
+  entry-file
+  (files nil :type list)
+  (dependencies nil :type list)
+  (resources nil :type list)
+  look
+  (base-dir default-directory :type string))
+
+(defun lispm-package-macos-p ()
+  "Return non-nil when running on macOS."
+  (eq system-type 'darwin))
+
+(defun lispm-package-valid-name-p (name)
+  "Return non-nil when NAME is a valid standalone application name."
+  (and (stringp name)
+       (not (string-empty-p (string-trim name)))
+       (not (member name '("." "..")))
+       (not (string-match-p "[/\\\\:\0]" name))))
+
+(defun lispm-package-valid-bundle-id-p (bundle-id)
+  "Return non-nil when BUNDLE-ID is a valid reverse-DNS bundle identifier."
+  (and (stringp bundle-id)
+       (string-match-p "\\`[A-Za-z0-9-]+\\(?:\\.[A-Za-z0-9-]+\\)+\\'" bundle-id)
+       t))
+
+(defun lispm-package--normalize-resource (entry)
+  "Normalize resource ENTRY into a `(SOURCE . RELATIVE-DEST)' cons cell."
+  (cond
+   ((stringp entry)
+    (cons entry (file-name-nondirectory (directory-file-name entry))))
+   ((and (consp entry) (stringp (car entry)) (stringp (cdr entry)))
+    (cons (car entry) (cdr entry)))
+   (t
+    (signal 'lispm-package-validation-error
+            (list (format "Invalid resource entry (expected path or (SRC . DEST)): %S"
+                          entry))))))
+
+(defun lispm-package--normalize-path-list (label value)
+  "Validate VALUE as a list of non-empty strings for LABEL and copy it."
+  (unless (listp value)
+    (signal 'lispm-package-validation-error
+            (list (format "%s must be a list of paths, got: %S" label value))))
+  (mapcar (lambda (item)
+            (unless (and (stringp item) (not (string-empty-p item)))
+              (signal 'lispm-package-validation-error
+                      (list (format "%s path must be a non-empty string, got: %S"
+                                    label item))))
+            item)
+          value))
+
+(defun lispm-package-make-spec (plist &optional base-dir)
+  "Construct and validate a `lispm-package-spec' from PLIST and BASE-DIR.
+Supported keys: `:name', `:bundle-id', `:version', `:icon', `:entry',
+`:entry-file', `:files', `:dependencies', `:resources', `:look', `:base-dir'."
+  (unless (and (listp plist) (zerop (mod (length plist) 2)))
+    (signal 'lispm-package-validation-error
+            (list "Package manifest must be a property list")))
+  (let* ((name (plist-get plist :name))
+         (bundle-id (plist-get plist :bundle-id))
+         (version (or (plist-get plist :version) "0.1.0"))
+         (icon (plist-get plist :icon))
+         (entry (plist-get plist :entry))
+         (entry-file (plist-get plist :entry-file))
+         (files (lispm-package--normalize-path-list
+                 ":files" (plist-get plist :files)))
+         (deps (lispm-package--normalize-path-list
+                ":dependencies" (plist-get plist :dependencies)))
+         (raw-res (plist-get plist :resources))
+         (look (plist-get plist :look))
+         (root (file-name-as-directory
+                (expand-file-name
+                 (or (plist-get plist :base-dir) base-dir default-directory)))))
+    (unless (lispm-package-valid-name-p name)
+      (signal 'lispm-package-validation-error
+              (list (format "Invalid :name %S" name))))
+    (unless (lispm-package-valid-bundle-id-p bundle-id)
+      (signal 'lispm-package-validation-error
+              (list (format "Invalid :bundle-id %S (expected reverse-DNS like org.example.app)"
+                            bundle-id))))
+    (unless (and (stringp version) (not (string-empty-p version)))
+      (signal 'lispm-package-validation-error
+              (list (format "Invalid :version %S" version))))
+    (when (and icon (not (and (stringp icon) (not (string-empty-p icon)))))
+      (signal 'lispm-package-validation-error
+              (list (format "Invalid :icon %S" icon))))
+    (unless (and (symbolp entry) entry (not (keywordp entry)))
+      (signal 'lispm-package-validation-error
+              (list (format "Invalid :entry %S (expected a Lisp command or app symbol)"
+                            entry))))
+    (when (and entry-file
+               (not (and (stringp entry-file) (not (string-empty-p entry-file)))))
+      (signal 'lispm-package-validation-error
+              (list (format "Invalid :entry-file %S" entry-file))))
+    (when (and look (not (symbolp look)))
+      (signal 'lispm-package-validation-error
+              (list (format "Invalid :look %S (expected a symbol)" look))))
+    (unless (listp raw-res)
+      (signal 'lispm-package-validation-error
+              (list (format ":resources must be a list, got: %S" raw-res))))
+    (lispm-package-spec--create
+     :name name
+     :bundle-id bundle-id
+     :version version
+     :icon icon
+     :entry entry
+     :entry-file entry-file
+     :files files
+     :dependencies deps
+     :resources (mapcar #'lispm-package--normalize-resource raw-res)
+     :look look
+     :base-dir root)))
+
+(defun lispm-package-read-manifest (file)
+  "Read a package manifest `.eld' plist from FILE.
+Return a validated `lispm-package-spec'."
+  (let ((expanded (expand-file-name file)))
+    (unless (file-readable-p expanded)
+      (signal 'lispm-package-missing-asset-error
+              (list (format "Manifest file not found or unreadable: %s" expanded))))
+    (let ((form (condition-case err
+                    (with-temp-buffer
+                      (insert-file-contents expanded)
+                      (goto-char (point-min))
+                      (read (current-buffer)))
+                  (error
+                   (signal 'lispm-package-validation-error
+                           (list (format "Failed to read manifest %s: %s"
+                                         expanded (error-message-string err))))))))
+      (lispm-package-make-spec form (file-name-directory expanded)))))
+
+;;;; Preflight Validation
+
+(defun lispm-package--resolve-path (path base-dir)
+  "Expand PATH relative to BASE-DIR."
+  (expand-file-name path base-dir))
+
+(defun lispm-package--collect-missing-assets (spec)
+  "Return a list of `(KIND . EXPANDED-PATH)' pairs for missing assets in SPEC."
+  (let* ((base (lispm-package-spec-base-dir spec))
+         (checks nil))
+    (when-let* ((icon (lispm-package-spec-icon spec)))
+      (push (cons "icon" (lispm-package--resolve-path icon base)) checks))
+    (when-let* ((entry-file (lispm-package-spec-entry-file spec)))
+      (push (cons "entry-file" (lispm-package--resolve-path entry-file base)) checks))
+    (dolist (f (lispm-package-spec-files spec))
+      (push (cons "file" (lispm-package--resolve-path f base)) checks))
+    (dolist (dep (lispm-package-spec-dependencies spec))
+      (push (cons "dependency" (lispm-package--resolve-path dep base)) checks))
+    (dolist (res (lispm-package-spec-resources spec))
+      (push (cons "resource" (lispm-package--resolve-path (car res) base)) checks))
+    (seq-filter (lambda (pair) (not (file-exists-p (cdr pair))))
+                (nreverse checks))))
+
+(defun lispm-package-validate-spec (spec)
+  "Verify that all declared assets and dependencies in SPEC exist on disk.
+Signal `lispm-package-missing-asset-error' naming every missing item."
+  (cl-check-type spec lispm-package-spec)
+  (let ((missing (lispm-package--collect-missing-assets spec)))
+    (when missing
+      (let ((details (mapconcat (lambda (pair)
+                                  (format "  - %s: %s" (car pair) (cdr pair)))
+                                missing "\n")))
+        (signal 'lispm-package-missing-asset-error
+                (list (format "Missing declared dependencies or assets:\n%s"
+                              details))))))
+  (when-let* ((icon (lispm-package-spec-icon spec)))
+    (let ((resolved (lispm-package--resolve-path
+                     icon (lispm-package-spec-base-dir spec))))
+      (when (file-directory-p resolved)
+        (signal 'lispm-package-validation-error
+                (list (format "Icon path must be a file, not a directory: %s"
+                              resolved))))))
+  t)
+
+(defun lispm-package--extract-emacs-version (text)
+  "Extract the major.minor version string from Emacs version output TEXT."
+  (when (and (stringp text)
+             (string-match "GNU Emacs \\([0-9]+\\(?:\\.[0-9]+\\)+\\)" text))
+    (match-string 1 text)))
+
+(defun lispm-package--probe-runtime-version (emacs-bin plist-file)
+  "Return the Emacs version string for EMACS-BIN or PLIST-FILE, or nil."
+  (or (when (and (file-executable-p emacs-bin)
+                 (lispm-package-macos-p))
+        (with-temp-buffer
+          (when (eql 0 (condition-case nil
+                           (call-process emacs-bin nil t nil "--version")
+                         (file-error nil)))
+            (lispm-package--extract-emacs-version (buffer-string)))))
+      (when (file-readable-p plist-file)
+        (with-temp-buffer
+          (insert-file-contents plist-file)
+          (when (re-search-forward
+                 "<key>CFBundleShortVersionString</key>[[:space:]\n]*<string>\\([0-9]+\\(?:\\.[0-9]+\\)+\\)</string>"
+                 nil t)
+            (match-string 1))))))
+
+(defun lispm-package-validate-runtime (runtime)
+  "Verify that RUNTIME is a compatible macOS Emacs.app bundle.
+Signal `lispm-package-runtime-error' when required pieces are missing
+or the Emacs version is older than `lispm-package-minimum-emacs-version'."
+  (let* ((root (and (stringp runtime) (expand-file-name runtime)))
+         (emacs-bin (and root (expand-file-name "Contents/MacOS/Emacs" root)))
+         (plist (and root (expand-file-name "Contents/Info.plist" root)))
+         (lisp-dir (and root (expand-file-name "Contents/Resources/lisp" root))))
+    (unless (and root (file-directory-p root))
+      (signal 'lispm-package-runtime-error
+              (list (format "Emacs runtime directory not found: %S" runtime))))
+    (let ((missing (delq nil
+                         (list (unless (file-exists-p emacs-bin)
+                                 (format "Contents/MacOS/Emacs (%s)" emacs-bin))
+                               (unless (file-exists-p plist)
+                                 (format "Contents/Info.plist (%s)" plist))
+                               (unless (file-directory-p lisp-dir)
+                                 (format "Contents/Resources/lisp (%s)" lisp-dir))))))
+      (when missing
+        (signal 'lispm-package-runtime-error
+                (list (format "Incomplete Emacs.app runtime at %s; missing: %s"
+                              root (string-join missing ", "))))))
+    (when-let* ((ver (lispm-package--probe-runtime-version emacs-bin plist)))
+      (when (version< ver lispm-package-minimum-emacs-version)
+        (signal 'lispm-package-runtime-error
+                (list (format "Emacs runtime %s is version %s; requires %s or newer"
+                              root ver lispm-package-minimum-emacs-version)))))
+    root))
+
+;;;; Generated Bootstrap Files (Pure)
+
+(defun lispm-package--render-early-init (spec)
+  "Return the generated `early-init.el' source string for SPEC."
+  (let ((title (lispm-package-spec-name spec)))
+    (concat
+     ";;; early-init.el --- Standalone LispM UI early init -*- lexical-binding: t; -*-\n\n"
+     "(setq package-enable-at-startup nil\n"
+     "      inhibit-default-init t\n"
+     "      inhibit-startup-screen t\n"
+     "      inhibit-startup-echo-area-message t\n"
+     "      initial-scratch-message nil\n"
+     "      frame-inhibit-implied-resize t)\n\n"
+     "(push '(tool-bar-lines . 0) default-frame-alist)\n"
+     "(push '(vertical-scroll-bars . nil) default-frame-alist)\n"
+     (format "(push '(title . %S) default-frame-alist)\n\n" title)
+     "(let* ((init-dir (file-name-directory (or load-file-name buffer-file-name)))\n"
+     "       (app-root (file-name-directory (directory-file-name init-dir)))\n"
+     "       (lisp-root (expand-file-name \"lisp\" app-root))\n"
+     "       (app-dir (expand-file-name \"app\" lisp-root))\n"
+     "       (deps-dir (expand-file-name \"deps\" lisp-root))\n"
+     "       (ui-dir (expand-file-name \"lispm-ui\" lisp-root))\n"
+     "       (extra (list app-dir deps-dir ui-dir)))\n"
+     "  (dolist (parent (list app-dir deps-dir))\n"
+     "    (when (file-directory-p parent)\n"
+     "      (dolist (child (directory-files parent t \"\\\\`[^.]\"))\n"
+     "        (when (file-directory-p child)\n"
+     "          (setq extra (append extra (list child)))))))\n"
+     "  (setq load-path\n"
+     "        (append extra\n"
+     "                (seq-filter\n"
+     "                 (lambda (dir)\n"
+     "                   (not (or (string-match-p \"site-lisp\" dir)\n"
+     "                            (string-match-p \"/\\\\.emacs\\\\.d\" dir)\n"
+     "                            (string-match-p \"/\\\\.config/emacs\" dir))))\n"
+     "                 load-path))))\n")))
+
+(defun lispm-package--render-init (spec load-files)
+  "Return the generated `init.el' source string for SPEC and LOAD-FILES."
+  (let ((bundle-id (lispm-package-spec-bundle-id spec))
+        (entry (lispm-package-spec-entry spec))
+        (look (lispm-package-spec-look spec)))
+    (concat
+     ";;; init.el --- Standalone LispM UI bootstrap -*- lexical-binding: t; -*-\n\n"
+     "(let* ((init-dir (file-name-directory (or load-file-name buffer-file-name)))\n"
+     "       (app-root (file-name-as-directory\n"
+     "                  (file-name-directory (directory-file-name init-dir))))\n"
+     "       (resources-dir (file-name-as-directory\n"
+     "                       (expand-file-name \"resources\" app-root)))\n"
+     "       (env-state (getenv \"LISPM_APP_STATE_DIR\"))\n"
+     (format "       (bundle-id %S)\n" bundle-id)
+     "       (state-dir (file-name-as-directory\n"
+     "                   (cond\n"
+     "                    ((and env-state (not (string-empty-p env-state)))\n"
+     "                     (expand-file-name env-state))\n"
+     "                    ((eq system-type 'darwin)\n"
+     "                     (expand-file-name\n"
+     "                      bundle-id\n"
+     "                      (expand-file-name \"Library/Application Support\"\n"
+     "                                        (or (getenv \"HOME\") \"~\"))))\n"
+     "                    (t\n"
+     "                     (expand-file-name\n"
+     "                      bundle-id\n"
+     "                      (or (getenv \"XDG_DATA_HOME\")\n"
+     "                          (expand-file-name \".local/share\"\n"
+     "                                            (or (getenv \"HOME\") \"~\")))))))))\n"
+     "  (unless (file-directory-p state-dir)\n"
+     "    (make-directory state-dir t))\n"
+     "  (setq user-emacs-directory state-dir\n"
+     "        default-directory state-dir\n"
+     "        custom-file (expand-file-name \"custom.el\" state-dir)\n"
+     "        auto-save-list-file-prefix\n"
+     "        (expand-file-name \"auto-save-list/.saves-\" state-dir))\n"
+     "  (require 'lispm-ui)\n"
+     "  (setq lispm-kit-app-bundle-directory app-root\n"
+     "        lispm-kit-app-resources-directory resources-dir\n"
+     "        lispm-kit-app-state-directory state-dir)\n"
+     (if look
+         (format "  (lispm-ui-look-apply '%S)\n" look)
+       "")
+     (mapconcat
+      (lambda (rel)
+        (format "  (load (expand-file-name %S (expand-file-name \"lisp/app\" app-root)) nil 'nomessage)\n"
+                rel))
+      load-files "")
+     ")\n\n"
+     "(defun lispm-app--launch-standalone ()\n"
+     "  \"Launch the packaged LispM UI application entry point.\"\n"
+     (format "  (let ((entry '%S))\n" entry)
+     "    (cond\n"
+     "     ((and (boundp 'lispm-kit-app--registry)\n"
+     "           (hash-table-p lispm-kit-app--registry)\n"
+     "           (gethash entry lispm-kit-app--registry))\n"
+     "      (lispm-kit-app-launch entry))\n"
+     "     ((commandp entry)\n"
+     "      (call-interactively entry))\n"
+     "     ((fboundp entry)\n"
+     "      (funcall entry))\n"
+     "     (t\n"
+     "      (error \"Packaged entry point `%S' is not defined\" entry)))\n"
+     "    (when (and (not (one-window-p t))\n"
+     "               (get-buffer \"*scratch*\"))\n"
+     "      (when-let* ((sw (get-buffer-window \"*scratch*\")))\n"
+     "        (unless (eq sw (selected-window))\n"
+     "          (delete-window sw))))))\n\n"
+     "(add-hook 'emacs-startup-hook #'lispm-app--launch-standalone)\n")))
+
+;;;; Info.plist Manipulation
+
+(defun lispm-package--xml-escape (text)
+  "Escape XML special characters in TEXT."
+  (let ((s (replace-regexp-in-string "&" "&amp;" text t t)))
+    (setq s (replace-regexp-in-string "<" "&lt;" s t t))
+    (setq s (replace-regexp-in-string ">" "&gt;" s t t))
+    (setq s (replace-regexp-in-string "\"" "&quot;" s t t))
+    s))
+
+(defun lispm-package--plist-entries (spec)
+  "Return an alist of Info.plist `(KEY . VALUE)' strings for SPEC."
+  (let* ((name (lispm-package-spec-name spec))
+         (ver (lispm-package-spec-version spec))
+         (entries `(("CFBundleName" . ,name)
+                    ("CFBundleDisplayName" . ,name)
+                    ("CFBundleIdentifier" . ,(lispm-package-spec-bundle-id spec))
+                    ("CFBundleShortVersionString" . ,ver)
+                    ("CFBundleVersion" . ,ver)
+                    ("CFBundleExecutable" . ,name)
+                    ("CFBundleGetInfoString" . ,(format "%s %s" name ver)))))
+    (when-let* ((icon (lispm-package-spec-icon spec)))
+      (setq entries
+            (append entries
+                    (list (cons "CFBundleIconFile"
+                                (file-name-nondirectory icon))))))
+    entries))
+
+(defun lispm-package--update-plist-with-buddy (plist-file entries delete-keys)
+  "Update PLIST-FILE using macOS PlistBuddy with ENTRIES and DELETE-KEYS."
+  (let ((buddy "/usr/libexec/PlistBuddy"))
+    (dolist (key delete-keys)
+      (call-process buddy nil nil nil "-c" (format "Delete :%s" key) plist-file))
+    (dolist (pair entries)
+      (call-process buddy nil nil nil
+                    "-c" (format "Delete :%s" (car pair)) plist-file)
+      (let ((status (call-process buddy nil nil nil
+                                  "-c" (format "Add :%s string %s"
+                                               (car pair) (cdr pair))
+                                  plist-file)))
+        (unless (eql status 0)
+          (signal 'lispm-package-build-error
+                  (list (format "PlistBuddy failed setting %s in %s"
+                                (car pair) plist-file))))))))
+
+(defun lispm-package--update-plist-xml (plist-file entries delete-keys)
+  "Update XML PLIST-FILE in pure Emacs Lisp with ENTRIES and DELETE-KEYS."
+  (with-temp-buffer
+    (insert-file-contents plist-file)
+    (dolist (key (append delete-keys (mapcar #'car entries)))
+      (goto-char (point-min))
+      (let ((rx (format "[ \t]*<key>%s</key>[[:space:]\n]*<string>[^<]*</string>[ \t]*\n?"
+                        (regexp-quote key))))
+        (while (re-search-forward rx nil t)
+          (replace-match "" t t))))
+    (goto-char (point-max))
+    (unless (re-search-backward "</dict>" nil t)
+      (signal 'lispm-package-build-error
+              (list (format "Malformed Info.plist (missing </dict>): %s"
+                            plist-file))))
+    (dolist (pair entries)
+      (insert (format "\t<key>%s</key>\n\t<string>%s</string>\n"
+                      (lispm-package--xml-escape (car pair))
+                      (lispm-package--xml-escape (cdr pair)))))
+    (write-region (point-min) (point-max) plist-file nil 'silent)))
+
+(defun lispm-package--update-info-plist (plist-file spec)
+  "Update PLIST-FILE with metadata from SPEC."
+  (let ((entries (lispm-package--plist-entries spec))
+        (delete-keys (when (lispm-package-spec-icon spec)
+                       '("CFBundleIconName"))))
+    (if (and (lispm-package-macos-p)
+             (file-executable-p "/usr/libexec/PlistBuddy"))
+        (lispm-package--update-plist-with-buddy plist-file entries delete-keys)
+      (lispm-package--update-plist-xml plist-file entries delete-keys))))
+
+;;;; Filesystem & External Tool Boundaries
+
+(defun lispm-package--run-tool (program args description)
+  "Run external PROGRAM with ARGS for DESCRIPTION.
+Signal `lispm-package-build-error' on non-zero exit or spawn failure."
+  (with-temp-buffer
+    (let ((status (condition-case err
+                      (apply #'call-process program nil t nil args)
+                    (file-error
+                     (signal 'lispm-package-build-error
+                             (list (format "%s: cannot execute %s (%s)"
+                                           description program
+                                           (error-message-string err))))))))
+      (unless (eql status 0)
+        (signal 'lispm-package-build-error
+                (list (format "%s failed (exit %s):\n%s"
+                              description status
+                              (string-trim (buffer-string)))))))))
+
+(defun lispm-package--copy-entry (source dest)
+  "Copy file or directory SOURCE to DEST, creating parent directories."
+  (let ((parent (file-name-directory (directory-file-name dest))))
+    (when (and parent (not (file-directory-p parent)))
+      (make-directory parent t)))
+  (if (file-directory-p source)
+      (copy-directory source dest t t nil)
+    (copy-file source dest t t t)))
+
+(defun lispm-package--copy-runtime (runtime staged-app)
+  "Copy Emacs RUNTIME bundle into STAGED-APP preserving symlinks and modes."
+  (if (and (lispm-package-macos-p) (executable-find "ditto"))
+      (lispm-package--run-tool "ditto" (list runtime staged-app)
+                               "Copying Emacs.app runtime")
+    (copy-directory runtime staged-app t t nil)))
+
+(defun lispm-package--copy-sdk (sdk-dir dest-dir)
+  "Copy LispM UI sources, icons, and i18n catalogs from SDK-DIR into DEST-DIR."
+  (make-directory dest-dir t)
+  (let ((el-files (directory-files sdk-dir t "\\`lispm-.*\\.el\\'")))
+    (unless el-files
+      (signal 'lispm-package-missing-asset-error
+              (list (format "No lispm-*.el files found in SDK directory: %s"
+                            sdk-dir))))
+    (dolist (file el-files)
+      (copy-file file (expand-file-name (file-name-nondirectory file) dest-dir) t)))
+  (dolist (sub '("icons" "i18n"))
+    (let ((src (expand-file-name sub sdk-dir)))
+      (when (file-directory-p src)
+        (copy-directory src (expand-file-name sub dest-dir) t t nil)))))
+
+(defun lispm-package--stage-app-files (spec app-lisp-dir)
+  "Copy entry file and `:files' from SPEC into APP-LISP-DIR.
+Return a list of relative `.el' file paths to load in order."
+  (make-directory app-lisp-dir t)
+  (let* ((base (lispm-package-spec-base-dir spec))
+         (sources (delq nil
+                        (cons (lispm-package-spec-entry-file spec)
+                              (lispm-package-spec-files spec))))
+         (seen (make-hash-table :test #'equal))
+         (loaded nil))
+    (dolist (raw sources)
+      (let* ((src (lispm-package--resolve-path raw base))
+             (leaf (file-name-nondirectory (directory-file-name src)))
+             (dest (expand-file-name leaf app-lisp-dir)))
+        (unless (gethash src seen)
+          (puthash src t seen)
+          (lispm-package--copy-entry src dest)
+          (when (and (not (file-directory-p src))
+                     (string-suffix-p ".el" leaf))
+            (push leaf loaded)))))
+    (nreverse loaded)))
+
+(defun lispm-package--stage-dependencies (spec deps-dir)
+  "Copy declared `:dependencies' from SPEC into DEPS-DIR."
+  (make-directory deps-dir t)
+  (let ((base (lispm-package-spec-base-dir spec)))
+    (dolist (raw (lispm-package-spec-dependencies spec))
+      (let* ((src (lispm-package--resolve-path raw base))
+             (leaf (file-name-nondirectory (directory-file-name src))))
+        (lispm-package--copy-entry src (expand-file-name leaf deps-dir))))))
+
+(defun lispm-package--stage-resources (spec resources-dir)
+  "Copy declared `:resources' from SPEC into RESOURCES-DIR."
+  (make-directory resources-dir t)
+  (let ((base (lispm-package-spec-base-dir spec)))
+    (dolist (pair (lispm-package-spec-resources spec))
+      (let ((src (lispm-package--resolve-path (car pair) base))
+            (dest (expand-file-name (cdr pair) resources-dir)))
+        (lispm-package--copy-entry src dest)))))
+
+(defun lispm-package--compile-launcher (spec sdk-dir staged-app)
+  "Compile `macos/launcher.c' from SDK-DIR into STAGED-APP for SPEC."
+  (let* ((source (expand-file-name "macos/launcher.c" sdk-dir))
+         (cc (or (executable-find "cc") (executable-find "clang")))
+         (out (expand-file-name
+               (concat "Contents/MacOS/" (lispm-package-spec-name spec))
+               staged-app)))
+    (unless (file-readable-p source)
+      (signal 'lispm-package-missing-asset-error
+              (list (format "macOS launcher source not found: %s" source))))
+    (unless cc
+      (signal 'lispm-package-build-error
+              (list "C compiler (cc/clang) not found; install Xcode Command Line Tools")))
+    (lispm-package--run-tool
+     cc
+     (list "-O2" "-Wall" "-Wextra"
+           (format "-DLISPM_APP_BUNDLE_ID=\"%s\""
+                   (lispm-package-spec-bundle-id spec))
+           "-mmacosx-version-min=11.0"
+           "-o" out source)
+     "Compiling macOS launcher")))
+
+(defun lispm-package--sign-adhoc (spec staged-app)
+  "Apply ad-hoc macOS code signatures to STAGED-APP for SPEC and verify them."
+  (let ((codesign (executable-find "codesign"))
+        (emacs-bin (expand-file-name "Contents/MacOS/Emacs" staged-app))
+        (bundle-id (lispm-package-spec-bundle-id spec)))
+    (unless codesign
+      (signal 'lispm-package-build-error
+              (list "codesign not found on macOS")))
+    (lispm-package--run-tool
+     codesign
+     (list "--force" "--sign" "-"
+           "--identifier" (concat bundle-id ".emacs")
+           emacs-bin)
+     "Ad-hoc signing embedded Emacs")
+    (lispm-package--run-tool
+     codesign
+     (list "--force" "--sign" "-" staged-app)
+     "Ad-hoc signing .app bundle")
+    (lispm-package--run-tool
+     codesign
+     (list "--verify" "--strict" staged-app)
+     "Verifying .app signature")))
+
+;;;; Public Build API
+
+(defun lispm-package--coerce-spec (spec-or-file)
+  "Return a `lispm-package-spec' from SPEC-OR-FILE (struct, file path, or plist)."
+  (cond
+   ((lispm-package-spec-p spec-or-file) spec-or-file)
+   ((stringp spec-or-file) (lispm-package-read-manifest spec-or-file))
+   ((listp spec-or-file) (lispm-package-make-spec spec-or-file))
+   (t (signal 'lispm-package-validation-error
+              (list (format "Expected spec struct, manifest path, or plist: %S"
+                            spec-or-file))))))
+
+;;;###autoload
+(cl-defun lispm-package-build-macos (spec-or-file
+                                     &key
+                                     runtime
+                                     output-dir
+                                     sdk-dir
+                                     (sign 'default)
+                                     (compile-launcher 'default))
+  "Build a relocatable macOS `.app' bundle for SPEC-OR-FILE in OUTPUT-DIR.
+RUNTIME is the path to a compatible `Emacs.app' bundle (defaulting to
+`$LISPM_PACKAGE_EMACS_APP' or `/Applications/Emacs.app').  SDK-DIR
+defaults to `lispm-ui-directory'.  SIGN defaults to `adhoc' on macOS
+and nil elsewhere; pass nil to skip signing.  COMPILE-LAUNCHER defaults
+to t on macOS and nil elsewhere.  Return the path to the built `.app'."
+  (let* ((spec (lispm-package--coerce-spec spec-or-file))
+         (resolved-runtime
+          (lispm-package-validate-runtime
+           (or runtime
+               (let ((env (getenv "LISPM_PACKAGE_EMACS_APP")))
+                 (and env (not (string-empty-p env)) env))
+               "/Applications/Emacs.app")))
+         (resolved-sdk (file-name-as-directory
+                        (expand-file-name (or sdk-dir lispm-ui-directory))))
+         (resolved-out (progn
+                         (unless (and (stringp output-dir)
+                                      (not (string-empty-p output-dir)))
+                           (signal 'lispm-package-validation-error
+                                   (list ":output-dir is required")))
+                         (expand-file-name output-dir)))
+         (do-compile (if (eq compile-launcher 'default)
+                         (lispm-package-macos-p)
+                       compile-launcher))
+         (do-sign (if (eq sign 'default)
+                      (and (lispm-package-macos-p) 'adhoc)
+                    sign))
+         (final-app (expand-file-name
+                     (concat (lispm-package-spec-name spec) ".app")
+                     resolved-out))
+         (stage-root nil))
+    (lispm-package-validate-spec spec)
+    (make-directory resolved-out t)
+    (setq stage-root (make-temp-file
+                      (expand-file-name ".lispm-package-stage-" resolved-out) t))
+    (unwind-protect
+        (let* ((staged-app (expand-file-name
+                            (concat (lispm-package-spec-name spec) ".app")
+                            stage-root))
+               (contents (expand-file-name "Contents" staged-app))
+               (app-root (expand-file-name "Resources/app" contents))
+               (init-dir (expand-file-name "init" app-root))
+               (lisp-dir (expand-file-name "lisp" app-root))
+               (load-files nil))
+          (lispm-package--copy-runtime resolved-runtime staged-app)
+          (lispm-package--copy-sdk resolved-sdk
+                                   (expand-file-name "lispm-ui" lisp-dir))
+          (setq load-files
+                (lispm-package--stage-app-files
+                 spec (expand-file-name "app" lisp-dir)))
+          (lispm-package--stage-dependencies
+           spec (expand-file-name "deps" lisp-dir))
+          (lispm-package--stage-resources
+           spec (expand-file-name "resources" app-root))
+          (make-directory init-dir t)
+          (with-temp-file (expand-file-name "early-init.el" init-dir)
+            (insert (lispm-package--render-early-init spec)))
+          (with-temp-file (expand-file-name "init.el" init-dir)
+            (insert (lispm-package--render-init spec load-files)))
+          (when-let* ((icon (lispm-package-spec-icon spec)))
+            (let ((src (lispm-package--resolve-path
+                        icon (lispm-package-spec-base-dir spec))))
+              (copy-file src
+                         (expand-file-name
+                          (concat "Resources/" (file-name-nondirectory src))
+                          contents)
+                         t)))
+          (lispm-package--update-info-plist
+           (expand-file-name "Info.plist" contents) spec)
+          (when do-compile
+            (lispm-package--compile-launcher spec resolved-sdk staged-app))
+          (when (eq do-sign 'adhoc)
+            (lispm-package--sign-adhoc spec staged-app))
+          (when (file-exists-p final-app)
+            (delete-directory final-app t))
+          (rename-file staged-app final-app)
+          final-app)
+      (when (and stage-root (file-directory-p stage-root))
+        (ignore-errors (delete-directory stage-root t))))))
+
+;;;; Batch CLI
+
+(defun lispm-package--parse-resource-arg (arg)
+  "Parse CLI resource ARG of the form `SRC' or `SRC=DEST'."
+  (if (string-match "\\`\\([^=]+\\)=\\(.+\\)\\'" arg)
+      (cons (match-string 1 arg) (match-string 2 arg))
+    arg))
+
+(defun lispm-package--parse-cli-args (args)
+  "Parse batch CLI ARGS into a plist of build options."
+  (let ((opts nil)
+        (files nil)
+        (deps nil)
+        (resources nil)
+        (rest (if (equal (car args) "--") (cdr args) args)))
+    (while rest
+      (let ((flag (pop rest)))
+        (pcase flag
+          ("--manifest" (setq opts (plist-put opts :manifest (pop rest))))
+          ("--runtime" (setq opts (plist-put opts :runtime (pop rest))))
+          ("--output" (setq opts (plist-put opts :output-dir (pop rest))))
+          ("--sdk-dir" (setq opts (plist-put opts :sdk-dir (pop rest))))
+          ("--name" (setq opts (plist-put opts :name (pop rest))))
+          ("--bundle-id" (setq opts (plist-put opts :bundle-id (pop rest))))
+          ("--version" (setq opts (plist-put opts :version (pop rest))))
+          ("--icon" (setq opts (plist-put opts :icon (pop rest))))
+          ("--entry" (let ((v (pop rest)))
+                       (setq opts (plist-put opts :entry (and v (intern v))))))
+          ("--entry-file" (setq opts (plist-put opts :entry-file (pop rest))))
+          ("--look" (let ((v (pop rest)))
+                      (setq opts (plist-put opts :look (and v (intern v))))))
+          ("--file" (push (pop rest) files))
+          ("--dep" (push (pop rest) deps))
+          ("--resource" (push (lispm-package--parse-resource-arg (pop rest))
+                              resources))
+          ("--no-sign" (setq opts (plist-put opts :sign nil)))
+          ("--no-launcher" (setq opts (plist-put opts :compile-launcher nil)))
+          ((or "--help" "-h") (setq opts (plist-put opts :help t)))
+          (_ (signal 'lispm-package-validation-error
+                     (list (format "Unknown argument: %s" flag)))))))
+    (when files (setq opts (plist-put opts :files (nreverse files))))
+    (when deps (setq opts (plist-put opts :dependencies (nreverse deps))))
+    (when resources (setq opts (plist-put opts :resources (nreverse resources))))
+    opts))
+
+(defun lispm-package--spec-from-cli (opts)
+  "Build a `lispm-package-spec' from parsed CLI OPTS."
+  (let ((base (when-let* ((manifest (plist-get opts :manifest)))
+                (lispm-package-read-manifest manifest))))
+    (if (not base)
+        (lispm-package-make-spec opts default-directory)
+      (lispm-package-make-spec
+       (list :name (or (plist-get opts :name) (lispm-package-spec-name base))
+             :bundle-id (or (plist-get opts :bundle-id)
+                            (lispm-package-spec-bundle-id base))
+             :version (or (plist-get opts :version)
+                          (lispm-package-spec-version base))
+             :icon (or (plist-get opts :icon) (lispm-package-spec-icon base))
+             :entry (or (plist-get opts :entry) (lispm-package-spec-entry base))
+             :entry-file (or (plist-get opts :entry-file)
+                             (lispm-package-spec-entry-file base))
+             :files (append (lispm-package-spec-files base)
+                            (plist-get opts :files))
+             :dependencies (append (lispm-package-spec-dependencies base)
+                                   (plist-get opts :dependencies))
+             :resources (append (lispm-package-spec-resources base)
+                                (plist-get opts :resources))
+             :look (or (plist-get opts :look) (lispm-package-spec-look base))
+             :base-dir (lispm-package-spec-base-dir base))))))
+
+(defun lispm-package--usage ()
+  "Return the CLI usage text for `lispm-package-batch-build'."
+  (concat
+   "Usage: emacs -Q --batch -L <lispm-ui> -l lispm-package -f lispm-package-batch-build -- [OPTIONS]\n"
+   "  --manifest FILE      App manifest (.eld plist)\n"
+   "  --runtime PATH       Path to compatible macOS Emacs.app\n"
+   "  --output DIR         Output directory for <Name>.app\n"
+   "  --sdk-dir DIR        Path to lispm-ui checkout (default: auto)\n"
+   "  --name NAME          Override app name\n"
+   "  --bundle-id ID       Override CFBundleIdentifier\n"
+   "  --version VER        Override app version\n"
+   "  --icon FILE          Path to .icns icon file\n"
+   "  --entry SYMBOL       Interactive command or lispm-kit-define-app symbol\n"
+   "  --entry-file FILE    Lisp file defining the entry point\n"
+   "  --file PATH          Additional app Lisp file or directory (repeatable)\n"
+   "  --dep PATH           Additional dependency file or directory (repeatable)\n"
+   "  --resource SRC[=DST] Resource file or directory (repeatable)\n"
+   "  --look SYMBOL        Default lispm-ui look preset\n"
+   "  --no-sign            Skip ad-hoc codesign on macOS\n"
+   "  --no-launcher        Skip compiling macOS Mach-O launcher\n"))
+
+;;;###autoload
+(defun lispm-package-batch-build ()
+  "Batch entry point to package a LispM UI application into a `.app' bundle."
+  (let ((args command-line-args-left))
+    (setq command-line-args-left nil)
+    (condition-case err
+        (let ((opts (lispm-package--parse-cli-args args)))
+          (if (plist-get opts :help)
+              (princ (lispm-package--usage))
+            (let* ((spec (lispm-package--spec-from-cli opts))
+                   (sign (if (plist-member opts :sign)
+                             (plist-get opts :sign)
+                           'default))
+                   (launcher (if (plist-member opts :compile-launcher)
+                                 (plist-get opts :compile-launcher)
+                               'default))
+                   (out (lispm-package-build-macos
+                         spec
+                         :runtime (plist-get opts :runtime)
+                         :output-dir (plist-get opts :output-dir)
+                         :sdk-dir (plist-get opts :sdk-dir)
+                         :sign sign
+                         :compile-launcher launcher)))
+              (princ (concat out "\n")))))
+      (lispm-package-error
+       (princ (format "lispm-package error: %s\n"
+                      (or (cadr err) (error-message-string err)))
+              #'external-debugging-output)
+       (kill-emacs 1))
+      (error
+       (princ (format "lispm-package error: %s\n" (error-message-string err))
+              #'external-debugging-output)
+       (kill-emacs 1)))))
+
+(provide 'lispm-package)
+;;; lispm-package.el ends here

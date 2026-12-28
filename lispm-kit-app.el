@@ -291,6 +291,7 @@ existed but could not be read or migrated."
       (when file
         (let* ((dir (file-name-directory file))
                (snapshot (lispm-kit-app-state app))
+               (baseline (lispm-ui-store-canonical-snapshot store))
                (payload (list :version (lispm-kit-app-spec-state-version spec)
                               :state snapshot))
                (tmp nil))
@@ -307,8 +308,7 @@ existed but could not be read or migrated."
                     (insert "\n")))
                 (rename-file tmp file t)
                 (setf (lispm-kit-app-instance-state-file app) file
-                      (lispm-kit-app-instance-last-saved-snapshot app)
-                      (lispm-ui-store-canonical-snapshot store)
+                      (lispm-kit-app-instance-last-saved-snapshot app) baseline
                       (lispm-kit-app-instance-state-load-failed app) nil
                       (lispm-kit-app-instance-dirty app) nil)
                 file)
@@ -329,7 +329,7 @@ existed but could not be read or migrated."
              (not (lispm-kit-app-instance-closed app))
              (functionp updater))
     (let* ((prev (lispm-kit-app-state app))
-           (next (funcall updater (copy-tree prev t)))
+           (next (funcall updater (lispm-ui-store--deep-copy prev)))
            (store (lispm-kit-app-instance-store app)))
       (when (listp next)
         (setf (lispm-kit-app-instance-dirty app) t)

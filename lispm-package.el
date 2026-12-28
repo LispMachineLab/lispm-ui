@@ -689,8 +689,8 @@ SEEN-FILES, ROOT-DIR, CASE-INSENSITIVE, and LABEL enforce per-file collisions."
             (make-directory dest t)
             (dolist (child (directory-files target nil directory-files-no-dot-files-regexp))
               (lispm-package--copy-tree-deref
-               (expand-file-name child target)
-               (expand-file-name child dest)
+               (file-name-concat target child)
+               (file-name-concat dest child)
                (cons true-dir visited)
                exclude-dirs seen-files root-dir case-insensitive label))))
       (lispm-package--record-dest-file
@@ -705,15 +705,18 @@ to `lispm-package--copy-tree-deref'."
   (lispm-package--copy-tree-deref
    source dest nil exclude-dirs seen-files root-dir case-insensitive label))
 
-(defun lispm-package--replace-symlink-with-target (path target)
-  "Replace symlink PATH with a dereferenced copy of TARGET, preserving modes."
-  (let* ((tmp-dir (make-temp-file
-                   (expand-file-name ".lispm-mat-" (file-name-directory path))
-                   t))
-         (tmp (expand-file-name (file-name-nondirectory path) tmp-dir)))
+(defun lispm-package--replace-symlink-with-target (path target &optional exclude-dirs)
+  "Replace symlink PATH with a dereferenced copy of TARGET, preserving modes.
+EXCLUDE-DIRS lists canonical directories to skip during directory copies."
+  (let* ((parent-dir (file-name-directory path))
+         (tmp-dir (make-temp-file (file-name-concat parent-dir ".lispm-mat-") t))
+         (ci (lispm-package--case-insensitive-dir-p parent-dir))
+         (tmp (file-name-concat tmp-dir (file-name-nondirectory path)))
+         (all-excludes (cons (lispm-package--canonical-path tmp-dir ci)
+                             exclude-dirs)))
     (unwind-protect
         (progn
-          (lispm-package--copy-tree-deref target tmp)
+          (lispm-package--copy-tree-deref target tmp nil all-excludes nil nil ci)
           (when (and (not (file-directory-p target))
                      (not (eq system-type 'windows-nt)))
             (when-let* ((modes (file-modes target)))
@@ -750,38 +753,46 @@ STAGED-ENTRY to resolve inside STAGED-APP to the corresponding relative path."
                         (file-relative-name src-target (file-truename runtime))
                         ci)))))))
 
-(defun lispm-package--walk-isolate-links (src-dir staged-dir runtime staged-app)
+(defun lispm-package--walk-isolate-links (src-dir staged-dir runtime staged-app
+                                                  &optional output-dir stage-root final-app)
   "Materialize symlinks in STAGED-DIR that do not safely stay inside STAGED-APP.
 SRC-DIR is the corresponding directory inside the original RUNTIME bundle, so
 relative external symlinks resolve against RUNTIME rather than STAGED-APP.
-Absolute internal links and external links are materialized from SRC-DIR's
-resolved target; only relative internal links whose staged resolution matches
-the corresponding path inside STAGED-APP are preserved."
-  (dolist (name (directory-files staged-dir nil directory-files-no-dot-files-regexp))
-    (let* ((staged-entry (expand-file-name name staged-dir))
-           (src-entry (expand-file-name name src-dir))
-           (link (file-symlink-p staged-entry)))
-      (cond
-       (link
-        (let ((ref (if (or (file-exists-p src-entry) (file-symlink-p src-entry))
-                       src-entry
-                     staged-entry)))
-          (unless (file-exists-p ref)
-            (signal 'lispm-package-runtime-error
-                    (list (format "Unresolved symbolic link in runtime: %s -> %s"
-                                  ref link))))
-          (let ((src-target (file-truename ref)))
-            (unless (lispm-package--preserved-internal-link-p
-                     link src-target staged-entry runtime staged-app)
-              (lispm-package--replace-symlink-with-target staged-entry src-target)))))
-       ((file-directory-p staged-entry)
-        (lispm-package--walk-isolate-links
-         src-entry staged-entry runtime staged-app))))))
+OUTPUT-DIR, STAGE-ROOT, and FINAL-APP are excluded when materializing external
+directories."
+  (let ((ci (lispm-package--case-insensitive-dir-p staged-app)))
+    (dolist (name (directory-files staged-dir nil directory-files-no-dot-files-regexp))
+      (let* ((staged-entry (file-name-concat staged-dir name))
+             (src-entry (file-name-concat src-dir name))
+             (link (file-symlink-p staged-entry)))
+        (cond
+         (link
+          (let ((ref (if (or (file-exists-p src-entry) (file-symlink-p src-entry))
+                         src-entry
+                       staged-entry)))
+            (unless (file-exists-p ref)
+              (signal 'lispm-package-runtime-error
+                      (list (format "Unresolved symbolic link in runtime: %s -> %s"
+                                    ref link))))
+            (let ((src-target (file-truename ref)))
+              (unless (lispm-package--preserved-internal-link-p
+                       link src-target staged-entry runtime staged-app)
+                (lispm-package--replace-symlink-with-target
+                 staged-entry src-target
+                 (lispm-package--exclude-dirs-for-source
+                  src-target output-dir stage-root final-app ci))))))
+         ((file-directory-p staged-entry)
+          (lispm-package--walk-isolate-links
+           src-entry staged-entry runtime staged-app
+           output-dir stage-root final-app)))))))
 
-(defun lispm-package--isolate-staged-runtime (runtime staged-app)
+(defun lispm-package--isolate-staged-runtime (runtime staged-app
+                                                      &optional output-dir stage-root final-app)
   "Materialize all external symlinks in STAGED-APP resolved against RUNTIME.
+OUTPUT-DIR, STAGE-ROOT, and FINAL-APP are excluded when copying external dirs.
 Verify that the staged Emacs binary is a regular executable inside STAGED-APP."
-  (lispm-package--walk-isolate-links runtime staged-app runtime staged-app)
+  (lispm-package--walk-isolate-links
+   runtime staged-app runtime staged-app output-dir stage-root final-app)
   (let ((emacs-bin (expand-file-name "Contents/MacOS/Emacs" staged-app)))
     (unless (file-regular-p emacs-bin)
       (signal 'lispm-package-runtime-error
@@ -994,7 +1005,8 @@ OUTPUT-DIR, STAGE-ROOT, and FINAL-APP are excluded from recursive copies."
          (plist (expand-file-name "Info.plist" contents))
          (load-files nil))
     (lispm-package--copy-runtime runtime staged-app)
-    (lispm-package--isolate-staged-runtime runtime staged-app)
+    (lispm-package--isolate-staged-runtime
+     runtime staged-app output-dir stage-root final-app)
     (lispm-package--copy-sdk sdk-dir (expand-file-name "lispm-ui" lisp-dir))
     (setq load-files
           (lispm-package--stage-app-files

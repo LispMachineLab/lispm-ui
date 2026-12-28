@@ -1399,5 +1399,96 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
       (remhash 'lispm-pkg-adv-revert lispm-kit-app--registry)
       (delete-directory tmp t))))
 
+(ert-deftest lispm-package-codex-review-invariants ()
+  "Cover monotonic reset selector, mutable strings, literal ~ entry, runtime exclusions, direct nil signal-set, and cleared defaults."
+  (let* ((tmp (make-temp-file "lispm-pkg-cdx-" t))
+         (str-file (expand-file-name "str.eld" tmp))
+         (def-file (expand-file-name "def.eld" tmp))
+         (app-str nil)
+         (app-def nil))
+    (unwind-protect
+        (progn
+          ;; 1. Monotonic signal versions on reset: selector updates to nil immediately.
+          (let* ((st (lispm-ui-store '(:count 1)))
+                 (sel (lispm-ui-store-select st :count #'identity)))
+            (should (= (lispm-ui-signal-get sel) 1))
+            (lispm-ui-store-reset st '(:other 2))
+            (should (null (lispm-ui-signal-get sel))))
+          ;; 2. Direct lispm-ui-signal-set of nil on an absent slice persists the key.
+          (let ((st (lispm-ui-store '(:count 1))))
+            (lispm-ui-signal-set (lispm-ui-store-signal st :accepted) nil)
+            (let ((snap (lispm-ui-store-snapshot st)))
+              (should (plist-member snap :accepted))
+              (should (null (plist-get snap :accepted)))))
+          ;; 3. In-place string mutation via aset inside dispatch persists on close.
+          (with-temp-file str-file (insert "(:version 1 :state (:name \"abc\"))\n"))
+          (lispm-kit-app-register
+           'lispm-pkg-cdx-str 'lispm-ui-view-mode
+           :title "Cdx Str"
+           :state-file str-file
+           :initial-state '(:name "xyz")
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-str (lispm-kit-app-launch 'lispm-pkg-cdx-str))
+          (lispm-kit-app-dispatch app-str (lambda (s) (aset (plist-get s :name) 0 ?Z) s))
+          (kill-buffer (lispm-kit-app-instance-buffer app-str))
+          (setq app-str nil)
+          (let ((saved (with-temp-buffer (insert-file-contents str-file) (read (current-buffer)))))
+            (should (equal (plist-get (plist-get saved :state) :name) "Zbc")))
+          ;; 4. Resetting an app with default (:enabled t :count 0) to (:count 1) persists :enabled nil.
+          (lispm-kit-app-register
+           'lispm-pkg-cdx-def 'lispm-ui-view-mode
+           :title "Cdx Def"
+           :state-file def-file
+           :initial-state '(:enabled t :count 0)
+           :default-route 'home
+           :routes `((home :label "Home" :render ,(lambda (_a _s _p) (insert "ok")))))
+          (setq app-def (lispm-kit-app-launch 'lispm-pkg-cdx-def))
+          (lispm-ui-store-reset (lispm-kit-app-instance-store app-def) '(:count 1))
+          (kill-buffer (lispm-kit-app-instance-buffer app-def))
+          (setq app-def nil)
+          ;; Reopen: :enabled must remain nil (not resurrected to t).
+          (setq app-def (lispm-kit-app-launch 'lispm-pkg-cdx-def))
+          (should (null (plist-get (lispm-kit-app-state app-def) :enabled)))
+          (should (= (plist-get (lispm-kit-app-state app-def) :count) 1))
+          (kill-buffer (lispm-kit-app-instance-buffer app-def))
+          (setq app-def nil)
+          ;; 5. Literal directory entry named "~" inside runtime stays inside staged-app,
+          ;;    and external runtime dir containing output-dir does not recurse into staging.
+          (unless (eq system-type 'windows-nt)
+            (let* ((rt (lispm-package-test--make-mock-runtime
+                        (expand-file-name "rt-tilde" tmp) "31.1"))
+                   (tilde-dir (file-name-concat rt "Contents/Resources" "~"))
+                   (proj (expand-file-name "proj-ext" tmp))
+                   (proj-out (expand-file-name "dist" proj))
+                   (entry (expand-file-name "cdx-e.el" tmp)))
+              (make-directory tilde-dir t)
+              (with-temp-file (file-name-concat tilde-dir "inside.txt") (insert "tilde-ok\n"))
+              (make-directory proj t)
+              (with-temp-file (expand-file-name "lib.el" proj) (insert ";; lib\n"))
+              (make-symbolic-link proj (expand-file-name "Contents/Resources/site-ext" rt))
+              (with-temp-file entry (insert "(defun cdx-e () (interactive) nil)\n"))
+              (let ((built (lispm-package-build-macos
+                            (lispm-package-make-spec
+                             `(:name "CdxApp" :bundle-id "org.example.cdxapp"
+                               :entry cdx-e :entry-file ,entry)
+                             tmp)
+                            :runtime rt :output-dir proj-out
+                            :sdk-dir lispm-package-test--repo
+                            :sign nil :compile-launcher nil)))
+                (should (file-exists-p
+                         (file-name-concat built "Contents/Resources" "~" "inside.txt")))
+                (should (file-exists-p
+                         (expand-file-name "Contents/Resources/site-ext/lib.el" built)))
+                (should-not (file-exists-p
+                             (expand-file-name "Contents/Resources/site-ext/dist" built)))))))
+      (when (and app-str (buffer-live-p (lispm-kit-app-instance-buffer app-str)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-str)))
+      (when (and app-def (buffer-live-p (lispm-kit-app-instance-buffer app-def)))
+        (kill-buffer (lispm-kit-app-instance-buffer app-def)))
+      (remhash 'lispm-pkg-cdx-str lispm-kit-app--registry)
+      (remhash 'lispm-pkg-cdx-def lispm-kit-app--registry)
+      (delete-directory tmp t))))
+
 (provide 'lispm-package-test)
 ;;; lispm-package-test.el ends here

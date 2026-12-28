@@ -353,10 +353,12 @@ terminal, see `lispm-ui-menu--text'."
 (defun lispm-ui-menu-open (items &optional x y align)
   "Show a menu of ITEMS placed by X, Y and ALIGN, see `lispm-ui-menu'.
 Return its frame; nothing is read from the user."
-  (let* ((popup (lispm-ui-popup-make-frame (or lispm-ui-menu-parent (selected-frame))))
-         (width (lispm-ui-menu--width items)))
+  (let* ((width (lispm-ui-menu--width items))
+         (height (cdr (lispm-ui-menu--rows items)))
+         (popup (lispm-ui-popup-make-frame (or lispm-ui-menu-parent (selected-frame))
+                                           width height)))
     (lispm-ui-popup-fill popup (lispm-ui-menu--content items width nil))
-    (lispm-ui-popup-set-size popup width (cdr (lispm-ui-menu--rows items)))
+    (lispm-ui-popup-set-size popup width height)
     (pcase-let ((`(,mx . ,my) (or (and x y (cons x y))
                                   (let ((mouse (cdr (mouse-pixel-position))))
                                     (and (car mouse) mouse))

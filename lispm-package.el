@@ -98,17 +98,42 @@
        (string-match-p "\\`[A-Za-z0-9-]+\\(?:\\.[A-Za-z0-9-]+\\)+\\'" bundle-id)
        t))
 
+(defun lispm-package-safe-relative-path-p (path)
+  "Return non-nil when PATH is a safe relative destination path.
+Rejects empty strings, absolute paths, drive-prefixed paths, and `..' segments."
+  (and (stringp path)
+       (not (string-empty-p path))
+       (not (file-name-absolute-p path))
+       (not (string-prefix-p "/" path))
+       (not (string-prefix-p "\\" path))
+       (not (string-match-p "\\`[A-Za-z]:" path))
+       (not (member ".." (split-string path "[/\\\\]" t)))))
+
+(defun lispm-package--executable-name (spec)
+  "Return the macOS `CFBundleExecutable' name for SPEC.
+Avoids colliding with the embedded `Emacs' binary on case-insensitive volumes."
+  (let ((name (lispm-package-spec-name spec)))
+    (if (string-equal-ignore-case name "Emacs")
+        "EmacsLauncher"
+      name)))
+
 (defun lispm-package--normalize-resource (entry)
   "Normalize resource ENTRY into a `(SOURCE . RELATIVE-DEST)' cons cell."
-  (cond
-   ((stringp entry)
-    (cons entry (file-name-nondirectory (directory-file-name entry))))
-   ((and (consp entry) (stringp (car entry)) (stringp (cdr entry)))
-    (cons (car entry) (cdr entry)))
-   (t
-    (signal 'lispm-package-validation-error
-            (list (format "Invalid resource entry (expected path or (SRC . DEST)): %S"
-                          entry))))))
+  (let ((pair
+         (cond
+          ((stringp entry)
+           (cons entry (file-name-nondirectory (directory-file-name entry))))
+          ((and (consp entry) (stringp (car entry)) (stringp (cdr entry)))
+           (cons (car entry) (cdr entry)))
+          (t
+           (signal 'lispm-package-validation-error
+                   (list (format "Invalid resource entry (expected path or (SRC . DEST)): %S"
+                                 entry)))))))
+    (unless (lispm-package-safe-relative-path-p (cdr pair))
+      (signal 'lispm-package-validation-error
+              (list (format "Resource destination must be a safe relative path: %S"
+                            (cdr pair)))))
+    pair))
 
 (defun lispm-package--normalize-path-list (label value)
   "Validate VALUE as a list of non-empty strings for LABEL and copy it."
@@ -321,19 +346,25 @@ or the Emacs version is older than `lispm-package-minimum-emacs-version'."
      "       (app-dir (expand-file-name \"app\" lisp-root))\n"
      "       (deps-dir (expand-file-name \"deps\" lisp-root))\n"
      "       (ui-dir (expand-file-name \"lispm-ui\" lisp-root))\n"
-     "       (extra (list app-dir deps-dir ui-dir)))\n"
-     "  (dolist (parent (list app-dir deps-dir))\n"
-     "    (when (file-directory-p parent)\n"
-     "      (dolist (child (directory-files parent t \"\\\\`[^.]\"))\n"
-     "        (when (file-directory-p child)\n"
-     "          (setq extra (append extra (list child)))))))\n"
+     "       (extra (list app-dir deps-dir ui-dir))\n"
+     "       (walk nil))\n"
+     "  (setq walk\n"
+     "        (lambda (dir)\n"
+     "          (when (file-directory-p dir)\n"
+     "            (dolist (child (directory-files dir t \"\\\\`[^.]\"))\n"
+     "              (when (file-directory-p child)\n"
+     "                (setq extra (append extra (list child)))\n"
+     "                (funcall walk child))))))\n"
+     "  (funcall walk app-dir)\n"
+     "  (funcall walk deps-dir)\n"
      "  (setq load-path\n"
      "        (append extra\n"
      "                (seq-filter\n"
      "                 (lambda (dir)\n"
-     "                   (not (or (string-match-p \"site-lisp\" dir)\n"
-     "                            (string-match-p \"/\\\\.emacs\\\\.d\" dir)\n"
-     "                            (string-match-p \"/\\\\.config/emacs\" dir))))\n"
+     "                   (and (stringp dir)\n"
+     "                        (not (or (string-match-p \"site-lisp\" dir)\n"
+     "                                 (string-match-p \"[/\\\\\\\\]\\\\.emacs\\\\.d\" dir)\n"
+     "                                 (string-match-p \"[/\\\\\\\\]\\\\.config[/\\\\\\\\]emacs\" dir)))))\n"
      "                 load-path))))\n")))
 
 (defun lispm-package--render-init (spec load-files)
@@ -425,7 +456,7 @@ or the Emacs version is older than `lispm-package-minimum-emacs-version'."
                     ("CFBundleIdentifier" . ,(lispm-package-spec-bundle-id spec))
                     ("CFBundleShortVersionString" . ,ver)
                     ("CFBundleVersion" . ,ver)
-                    ("CFBundleExecutable" . ,name)
+                    ("CFBundleExecutable" . ,(lispm-package--executable-name spec))
                     ("CFBundleGetInfoString" . ,(format "%s %s" name ver)))))
     (when-let* ((icon (lispm-package-spec-icon spec)))
       (setq entries
@@ -434,22 +465,16 @@ or the Emacs version is older than `lispm-package-minimum-emacs-version'."
                                 (file-name-nondirectory icon))))))
     entries))
 
-(defun lispm-package--update-plist-with-buddy (plist-file entries delete-keys)
-  "Update PLIST-FILE using macOS PlistBuddy with ENTRIES and DELETE-KEYS."
-  (let ((buddy "/usr/libexec/PlistBuddy"))
+(defun lispm-package--update-plist-with-plutil (plist-file entries delete-keys)
+  "Update PLIST-FILE using macOS `plutil' with ENTRIES and DELETE-KEYS."
+  (let ((plutil "/usr/bin/plutil"))
     (dolist (key delete-keys)
-      (call-process buddy nil nil nil "-c" (format "Delete :%s" key) plist-file))
+      (call-process plutil nil nil nil "-remove" key plist-file))
     (dolist (pair entries)
-      (call-process buddy nil nil nil
-                    "-c" (format "Delete :%s" (car pair)) plist-file)
-      (let ((status (call-process buddy nil nil nil
-                                  "-c" (format "Add :%s string %s"
-                                               (car pair) (cdr pair))
-                                  plist-file)))
-        (unless (eql status 0)
-          (signal 'lispm-package-build-error
-                  (list (format "PlistBuddy failed setting %s in %s"
-                                (car pair) plist-file))))))))
+      (lispm-package--run-tool
+       plutil
+       (list "-replace" (car pair) "-string" (cdr pair) plist-file)
+       (format "Updating Info.plist key %s" (car pair))))))
 
 (defun lispm-package--update-plist-xml (plist-file entries delete-keys)
   "Update XML PLIST-FILE in pure Emacs Lisp with ENTRIES and DELETE-KEYS."
@@ -478,8 +503,8 @@ or the Emacs version is older than `lispm-package-minimum-emacs-version'."
         (delete-keys (when (lispm-package-spec-icon spec)
                        '("CFBundleIconName"))))
     (if (and (lispm-package-macos-p)
-             (file-executable-p "/usr/libexec/PlistBuddy"))
-        (lispm-package--update-plist-with-buddy plist-file entries delete-keys)
+             (file-executable-p "/usr/bin/plutil"))
+        (lispm-package--update-plist-with-plutil plist-file entries delete-keys)
       (lispm-package--update-plist-xml plist-file entries delete-keys))))
 
 ;;;; Filesystem & External Tool Boundaries
@@ -540,14 +565,20 @@ Return a list of relative `.el' file paths to load in order."
          (sources (delq nil
                         (cons (lispm-package-spec-entry-file spec)
                               (lispm-package-spec-files spec))))
-         (seen (make-hash-table :test #'equal))
+         (seen-src (make-hash-table :test #'equal))
+         (seen-leaf (make-hash-table :test #'equal))
          (loaded nil))
     (dolist (raw sources)
       (let* ((src (lispm-package--resolve-path raw base))
              (leaf (file-name-nondirectory (directory-file-name src)))
              (dest (expand-file-name leaf app-lisp-dir)))
-        (unless (gethash src seen)
-          (puthash src t seen)
+        (unless (gethash src seen-src)
+          (when-let* ((prev (gethash leaf seen-leaf)))
+            (signal 'lispm-package-validation-error
+                    (list (format "Duplicate app file name %S (%s vs %s)"
+                                  leaf prev src))))
+          (puthash src t seen-src)
+          (puthash leaf src seen-leaf)
           (lispm-package--copy-entry src dest)
           (when (and (not (file-directory-p src))
                      (string-suffix-p ".el" leaf))
@@ -557,11 +588,20 @@ Return a list of relative `.el' file paths to load in order."
 (defun lispm-package--stage-dependencies (spec deps-dir)
   "Copy declared `:dependencies' from SPEC into DEPS-DIR."
   (make-directory deps-dir t)
-  (let ((base (lispm-package-spec-base-dir spec)))
+  (let ((base (lispm-package-spec-base-dir spec))
+        (seen-src (make-hash-table :test #'equal))
+        (seen-leaf (make-hash-table :test #'equal)))
     (dolist (raw (lispm-package-spec-dependencies spec))
       (let* ((src (lispm-package--resolve-path raw base))
              (leaf (file-name-nondirectory (directory-file-name src))))
-        (lispm-package--copy-entry src (expand-file-name leaf deps-dir))))))
+        (unless (gethash src seen-src)
+          (when-let* ((prev (gethash leaf seen-leaf)))
+            (signal 'lispm-package-validation-error
+                    (list (format "Duplicate dependency name %S (%s vs %s)"
+                                  leaf prev src))))
+          (puthash src t seen-src)
+          (puthash leaf src seen-leaf)
+          (lispm-package--copy-entry src (expand-file-name leaf deps-dir)))))))
 
 (defun lispm-package--stage-resources (spec resources-dir)
   "Copy declared `:resources' from SPEC into RESOURCES-DIR."
@@ -577,7 +617,7 @@ Return a list of relative `.el' file paths to load in order."
   (let* ((source (expand-file-name "macos/launcher.c" sdk-dir))
          (cc (or (executable-find "cc") (executable-find "clang")))
          (out (expand-file-name
-               (concat "Contents/MacOS/" (lispm-package-spec-name spec))
+               (concat "Contents/MacOS/" (lispm-package--executable-name spec))
                staged-app)))
     (unless (file-readable-p source)
       (signal 'lispm-package-missing-asset-error
@@ -629,6 +669,41 @@ Return a list of relative `.el' file paths to load in order."
               (list (format "Expected spec struct, manifest path, or plist: %S"
                             spec-or-file))))))
 
+(defun lispm-package--assemble-bundle (spec runtime sdk-dir staged-app
+                                            compile-launcher sign)
+  "Populate STAGED-APP for SPEC using RUNTIME and SDK-DIR.
+COMPILE-LAUNCHER and SIGN control native launcher compilation and signing."
+  (let* ((contents (expand-file-name "Contents" staged-app))
+         (app-root (expand-file-name "Resources/app" contents))
+         (init-dir (expand-file-name "init" app-root))
+         (lisp-dir (expand-file-name "lisp" app-root))
+         (load-files nil))
+    (lispm-package--copy-runtime runtime staged-app)
+    (lispm-package--copy-sdk sdk-dir (expand-file-name "lispm-ui" lisp-dir))
+    (setq load-files
+          (lispm-package--stage-app-files spec (expand-file-name "app" lisp-dir)))
+    (lispm-package--stage-dependencies spec (expand-file-name "deps" lisp-dir))
+    (lispm-package--stage-resources spec (expand-file-name "resources" app-root))
+    (make-directory init-dir t)
+    (with-temp-file (expand-file-name "early-init.el" init-dir)
+      (insert (lispm-package--render-early-init spec)))
+    (with-temp-file (expand-file-name "init.el" init-dir)
+      (insert (lispm-package--render-init spec load-files)))
+    (when-let* ((icon (lispm-package-spec-icon spec)))
+      (let ((src (lispm-package--resolve-path
+                  icon (lispm-package-spec-base-dir spec))))
+        (copy-file src
+                   (expand-file-name
+                    (concat "Resources/" (file-name-nondirectory src))
+                    contents)
+                   t)))
+    (lispm-package--update-info-plist
+     (expand-file-name "Info.plist" contents) spec)
+    (when compile-launcher
+      (lispm-package--compile-launcher spec sdk-dir staged-app))
+    (when (eq sign 'adhoc)
+      (lispm-package--sign-adhoc spec staged-app))))
+
 ;;;###autoload
 (cl-defun lispm-package-build-macos (spec-or-file
                                      &key
@@ -673,43 +748,11 @@ to t on macOS and nil elsewhere.  Return the path to the built `.app'."
     (setq stage-root (make-temp-file
                       (expand-file-name ".lispm-package-stage-" resolved-out) t))
     (unwind-protect
-        (let* ((staged-app (expand-file-name
-                            (concat (lispm-package-spec-name spec) ".app")
-                            stage-root))
-               (contents (expand-file-name "Contents" staged-app))
-               (app-root (expand-file-name "Resources/app" contents))
-               (init-dir (expand-file-name "init" app-root))
-               (lisp-dir (expand-file-name "lisp" app-root))
-               (load-files nil))
-          (lispm-package--copy-runtime resolved-runtime staged-app)
-          (lispm-package--copy-sdk resolved-sdk
-                                   (expand-file-name "lispm-ui" lisp-dir))
-          (setq load-files
-                (lispm-package--stage-app-files
-                 spec (expand-file-name "app" lisp-dir)))
-          (lispm-package--stage-dependencies
-           spec (expand-file-name "deps" lisp-dir))
-          (lispm-package--stage-resources
-           spec (expand-file-name "resources" app-root))
-          (make-directory init-dir t)
-          (with-temp-file (expand-file-name "early-init.el" init-dir)
-            (insert (lispm-package--render-early-init spec)))
-          (with-temp-file (expand-file-name "init.el" init-dir)
-            (insert (lispm-package--render-init spec load-files)))
-          (when-let* ((icon (lispm-package-spec-icon spec)))
-            (let ((src (lispm-package--resolve-path
-                        icon (lispm-package-spec-base-dir spec))))
-              (copy-file src
-                         (expand-file-name
-                          (concat "Resources/" (file-name-nondirectory src))
-                          contents)
-                         t)))
-          (lispm-package--update-info-plist
-           (expand-file-name "Info.plist" contents) spec)
-          (when do-compile
-            (lispm-package--compile-launcher spec resolved-sdk staged-app))
-          (when (eq do-sign 'adhoc)
-            (lispm-package--sign-adhoc spec staged-app))
+        (let ((staged-app (expand-file-name
+                           (concat (lispm-package-spec-name spec) ".app")
+                           stage-root)))
+          (lispm-package--assemble-bundle
+           spec resolved-runtime resolved-sdk staged-app do-compile do-sign)
           (when (file-exists-p final-app)
             (delete-directory final-app t))
           (rename-file staged-app final-app)
@@ -732,31 +775,34 @@ to t on macOS and nil elsewhere.  Return the path to the built `.app'."
         (deps nil)
         (resources nil)
         (rest (if (equal (car args) "--") (cdr args) args)))
-    (while rest
-      (let ((flag (pop rest)))
-        (pcase flag
-          ("--manifest" (setq opts (plist-put opts :manifest (pop rest))))
-          ("--runtime" (setq opts (plist-put opts :runtime (pop rest))))
-          ("--output" (setq opts (plist-put opts :output-dir (pop rest))))
-          ("--sdk-dir" (setq opts (plist-put opts :sdk-dir (pop rest))))
-          ("--name" (setq opts (plist-put opts :name (pop rest))))
-          ("--bundle-id" (setq opts (plist-put opts :bundle-id (pop rest))))
-          ("--version" (setq opts (plist-put opts :version (pop rest))))
-          ("--icon" (setq opts (plist-put opts :icon (pop rest))))
-          ("--entry" (let ((v (pop rest)))
-                       (setq opts (plist-put opts :entry (and v (intern v))))))
-          ("--entry-file" (setq opts (plist-put opts :entry-file (pop rest))))
-          ("--look" (let ((v (pop rest)))
-                      (setq opts (plist-put opts :look (and v (intern v))))))
-          ("--file" (push (pop rest) files))
-          ("--dep" (push (pop rest) deps))
-          ("--resource" (push (lispm-package--parse-resource-arg (pop rest))
-                              resources))
-          ("--no-sign" (setq opts (plist-put opts :sign nil)))
-          ("--no-launcher" (setq opts (plist-put opts :compile-launcher nil)))
-          ((or "--help" "-h") (setq opts (plist-put opts :help t)))
-          (_ (signal 'lispm-package-validation-error
-                     (list (format "Unknown argument: %s" flag)))))))
+    (cl-flet ((next-val (flag)
+                (unless rest
+                  (signal 'lispm-package-validation-error
+                          (list (format "Missing value for %s" flag))))
+                (pop rest)))
+      (while rest
+        (let ((flag (pop rest)))
+          (pcase flag
+            ("--manifest" (setq opts (plist-put opts :manifest (next-val flag))))
+            ("--runtime" (setq opts (plist-put opts :runtime (next-val flag))))
+            ("--output" (setq opts (plist-put opts :output-dir (next-val flag))))
+            ("--sdk-dir" (setq opts (plist-put opts :sdk-dir (next-val flag))))
+            ("--name" (setq opts (plist-put opts :name (next-val flag))))
+            ("--bundle-id" (setq opts (plist-put opts :bundle-id (next-val flag))))
+            ("--version" (setq opts (plist-put opts :version (next-val flag))))
+            ("--icon" (setq opts (plist-put opts :icon (next-val flag))))
+            ("--entry" (setq opts (plist-put opts :entry (intern (next-val flag)))))
+            ("--entry-file" (setq opts (plist-put opts :entry-file (next-val flag))))
+            ("--look" (setq opts (plist-put opts :look (intern (next-val flag)))))
+            ("--file" (push (next-val flag) files))
+            ("--dep" (push (next-val flag) deps))
+            ("--resource" (push (lispm-package--parse-resource-arg (next-val flag))
+                                resources))
+            ("--no-sign" (setq opts (plist-put opts :sign nil)))
+            ("--no-launcher" (setq opts (plist-put opts :compile-launcher nil)))
+            ((or "--help" "-h") (setq opts (plist-put opts :help t)))
+            (_ (signal 'lispm-package-validation-error
+                       (list (format "Unknown argument: %s" flag))))))))
     (when files (setq opts (plist-put opts :files (nreverse files))))
     (when deps (setq opts (plist-put opts :dependencies (nreverse deps))))
     (when resources (setq opts (plist-put opts :resources (nreverse resources))))

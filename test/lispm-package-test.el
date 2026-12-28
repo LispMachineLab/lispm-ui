@@ -360,5 +360,45 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
               (should (string-match-p "nonexistent-entry\\.el" (buffer-string))))))
       (delete-directory tmp t))))
 
+(ert-deftest lispm-package-review-hardening-checks ()
+  "Reject path traversal, filename collisions, missing CLI values, and Emacs name clash."
+  ;; 1. Resource destination path traversal rejected.
+  (should-error
+   (lispm-package-make-spec
+    '(:name "Safe" :bundle-id "org.example.safe" :entry foo
+      :resources (("a.txt" . "../escape.txt"))))
+   :type 'lispm-package-validation-error)
+  (should-error
+   (lispm-package-make-spec
+    '(:name "Safe" :bundle-id "org.example.safe" :entry foo
+      :resources (("a.txt" . "/etc/passwd"))))
+   :type 'lispm-package-validation-error)
+  ;; 2. App named "Emacs" does not overwrite Contents/MacOS/Emacs.
+  (let ((spec (lispm-package-make-spec
+               '(:name "Emacs" :bundle-id "org.example.emacs" :entry foo))))
+    (should (equal (lispm-package--executable-name spec) "EmacsLauncher")))
+  ;; 3. Missing CLI value raises validation error naming the flag.
+  (let ((err (should-error (lispm-package--parse-cli-args '("--output"))
+                           :type 'lispm-package-validation-error)))
+    (should (string-match-p "--output" (cadr err))))
+  ;; 4. Duplicate basenames in :files or :dependencies are rejected.
+  (let* ((tmp (make-temp-file "lispm-pkg-dup-" t))
+         (a (expand-file-name "a/util.el" tmp))
+         (b (expand-file-name "b/util.el" tmp))
+         (dest (expand-file-name "dest" tmp)))
+    (unwind-protect
+        (progn
+          (make-directory (file-name-directory a) t)
+          (make-directory (file-name-directory b) t)
+          (with-temp-file a (insert ";; a\n"))
+          (with-temp-file b (insert ";; b\n"))
+          (let ((spec (lispm-package-make-spec
+                       `(:name "Dup" :bundle-id "org.example.dup" :entry foo
+                         :files (,a ,b))
+                       tmp)))
+            (should-error (lispm-package--stage-app-files spec dest)
+                          :type 'lispm-package-validation-error)))
+      (delete-directory tmp t))))
+
 (provide 'lispm-package-test)
 ;;; lispm-package-test.el ends here

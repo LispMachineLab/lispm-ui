@@ -34,6 +34,10 @@
 (require 'lispm-ui-base)
 (require 'lispm-ui-text)
 
+(defun lispm-ui-figure--image-p (value)
+  "Return non-nil for an image display spec VALUE, even in a text build."
+  (and (eq (car-safe value) 'image) (proper-list-p value)))
+
 (defun lispm-ui-figure--line-p (text)
   "Return non-nil if TEXT is a single display line."
   (and (stringp text) (not (string-search "\n" text))))
@@ -78,7 +82,7 @@ to prevent breaks between slices.  See `lispm-ui-text-wrap-pixels'.
 On a terminal or with nil IMAGE, place the single line ALT above the
 text and count INDENT in columns.  Image maps and text buttons remain
 attached to their original objects on graphical displays."
-  (cl-check-type image (or null (satisfies imagep)))
+  (cl-check-type image (or null (satisfies lispm-ui-figure--image-p)))
   (cl-check-type lines (satisfies proper-list-p))
   (cl-check-type row-height (integer 1 *))
   (cl-check-type indent (integer 0 *))

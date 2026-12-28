@@ -104,6 +104,8 @@
 
 (ert-deftest lispm-ui-figure-test-invalid-input ()
   "Reject malformed rows and invalid dimensions before traversing the image."
+  (should-error (lispm-ui-figure '(space :width (8)) nil :width 8 :height 8)
+                :type 'wrong-type-argument)
   (dolist (args '((:width 0 :height 40) (:width 10 :height -1)
                   (:width 1.5 :height 40) (:height 40)
                   (:width 90 :height 70 :row-height 0)

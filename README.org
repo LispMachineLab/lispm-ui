@@ -50,12 +50,13 @@ the same wherever it is shown, on LispM's desktop or in plain Emacs.  In code, t
 | =lispm-ui-overlay.el= | viewport-aware popover, async/modal dialog, slide-over drawer, and fuzzy Command Palette                                 |
 | =lispm-ui-data.el=    | virtualized ListView, sortable DataTable, TreeView, Accordion, and KV property sheet                                     |
 | =lispm-ui-rich.el=    | pagination, breadcrumb, wizard stepper, markdown, and unified/inline diff views                                          |
-| =lispm-finder.el=     | the spatial 32×32 icon-grid file manager and modal file/folder chooser (=lispm-finder-i18n.el= its words)                |
 | =lispm-kit.el=        | an application's commands declared once (=lispm-kit-commands.el=) and its words in the language spoken (=lispm-kit-i18n.el=, =lispm-kit-i18n-check.el=) |
 | =lispm-kit-app.el=    | declarative App Kit 2.0 shell (=lispm-kit-define-app=), routing, `.eld` persistence, Command Palette & lifecycle hooks  |
 | =lispm-prebuilt.el=   | native modules and programs of LispM's packages, downloaded, SHA-256 checked, and loaded                                 |
+| =lispm-llm-provider.el= | shared LLM backend config, async completion transport, and model setup form                                            |
+| =lispm-sdk.el=        | unified LispM application SDK entry point requiring =lispm-ui=, =lispm-prebuilt=, and =lispm-llm-provider=               |
 
-=lispm-ui.el= loads the UI and Kit parts; =lispm-finder= and =lispm-prebuilt= load when required.
+=lispm-ui.el= loads the UI and Kit parts; =lispm-prebuilt=, =lispm-llm-provider=, and =lispm-sdk= load when required.  This repository is the canonical source for =lispm-ui=, =lispm-kit=, =lispm-prebuilt=, and =lispm-sdk= (the standalone =lispm-kit= and =lispm-prebuilt= repositories are archived; Finder now lives in the desktop shell's built-in applications).
 
 * Controls
 
@@ -216,7 +217,7 @@ Elsewhere, from git:
 #+end_src
 
 An application names it in its =Package-Requires=, as ~(lispm-ui "0.14.0")~, and requires the part
-it uses (~lispm-ui~, ~lispm-kit~, ~lispm-finder~, or ~lispm-prebuilt~).
+it uses (~lispm-ui~, ~lispm-kit~, ~lispm-prebuilt~, or ~lispm-sdk~).
 
 * Design System 2.0, Form 2.0 & App Kit (~lispm-kit-define-app~)
 

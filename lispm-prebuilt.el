@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026  Ryan.K
 
 ;; Author: Ryan.K
-;; URL: https://github.com/LispMachineLab/lispm-prebuilt
+;; URL: https://github.com/LispMachineLab/lispm-ui
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "30.1"))
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
@@ -25,6 +25,9 @@
 
 ;;; Commentary:
 
+;; Canonical source: bundled in `lispm-ui' (the standalone `lispm-prebuilt'
+;; repository is archived).
+;;
 ;; Some of LispM's packages run native code: a module Emacs loads, or a
 ;; program it runs.  Nobody has to build it or say where it is.  The one
 ;; the package's workflow built for this computer from the sources there

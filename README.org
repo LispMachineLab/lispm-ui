@@ -242,11 +242,13 @@ and declarative application shells:
 ** Figures and text
 
 ~lispm-ui-figure~ returns a string ready to insert at the start of a line.
-The image keeps its mouse map. Text remains selectable and buttons retain
-their actions. Supply the displayed image size in pixels, use zero line
+Slices share a centered image and its mouse map. The caller's image
+descriptor stays unchanged. Supply the displayed size in pixels, use zero line
 spacing, and wrap the text to fit its column with ~lispm-ui-text-wrap-pixels~.
 Give each row enough height for its tallest glyph to keep adjacent image
 slices together. A pair ~(HEIGHT . STRING)~ sets one row's pixel height.
+If the remaining slice is shorter than the next row, that row starts
+below the image, next to the caption if present.
 
 #+begin_src emacs-lisp
 (require 'lispm-ui)
@@ -263,7 +265,8 @@ slices together. A pair ~(HEIGHT . STRING)~ sets one row's pixel height.
 A one-line ~:caption~ directly under the image can include text buttons.
 Use ~:stacked t~ on narrow displays to place text below the image. A text
 terminal or a nil image uses ~:alt~ above the text and counts ~:indent~ in
-columns. The caller can choose the presentation on each window resize.
+columns. Terminal controls keep their labels and actions. On a graphical
+display, inline images in the text still work when the main image is nil.
 
 * Testing
 

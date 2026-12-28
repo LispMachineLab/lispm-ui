@@ -49,13 +49,39 @@
     (cl-check-type text (satisfies lispm-ui-figure--line-p))
     (cons height text)))
 
+(defun lispm-ui-figure--centered (image)
+  "Center IMAGE on each slice's baseline without changing the caller's spec.
+Reuse an already centered spec.  Otherwise copy only the property list,
+sharing the image data and mouse map across all slices."
+  (let ((properties (cdr image)))
+    (if (eq (plist-get properties :ascent) 'center)
+        image
+      (cons 'image (plist-put (copy-sequence properties) :ascent 'center)))))
+
+(defun lispm-ui-figure--graphic-display-p (display)
+  "Return non-nil for a graphical DISPLAY produced by LispM UI.
+Text controls use replacement strings.  A space with a numeric width
+or alignment uses terminal columns, unlike a pixel specification."
+  (pcase display
+    (`(image . ,_) t)
+    (`((slice . ,_) (image . ,_)) t)
+    (`(space . ,spec)
+     (or (consp (plist-get spec :width))
+         (consp (plist-get spec :align-to))
+         (consp (plist-get spec :height))))))
+
 (defun lispm-ui-figure--fallback (alt rows indent)
-  "Render ALT and ROWS with INDENT columns of plain spacing."
+  "Render ALT and ROWS with INDENT columns of plain spacing.
+Strip graphics only on terminals, keeping controls and text properties."
   (let* ((prefix (make-string indent ?\s))
          (lines (mapcar #'cdr rows))
          (body (if (and lines (equal alt "")) lines (cons alt lines)))
          (text (mapconcat (lambda (line) (concat prefix line "\n")) body)))
-    (remove-list-of-text-properties 0 (length text) '(display line-height) text)
+    (when (lispm-ui-tty-p)
+      (remove-list-of-text-properties 0 (length text) '(line-height) text)
+      (pcase-dolist (`(,start ,end ,props) (object-intervals text))
+        (when (lispm-ui-figure--graphic-display-p (plist-get props 'display))
+          (remove-list-of-text-properties start end '(display) text))))
     text))
 
 (defun lispm-ui-figure--strut (height)
@@ -74,14 +100,15 @@ INDENT sets the left inset of the figure.  Text starts GAP pixels
 beyond the image and stays aligned below it.  With STACKED non-nil,
 text starts below the image at INDENT, ignoring GAP.  An optional
 single-line CAPTION fits under the image, beside the first overflow
-row or before the text when stacked.  Use zero line spacing in the
-buffer.  Choose row heights that accommodate the
-tallest glyph on each row and fit each line to the available width
-to prevent breaks between slices.  See `lispm-ui-text-wrap-pixels'.
+row or before the text when stacked.  A row taller than the remaining
+image starts below it.  Slices use centered ascent and share the image
+map without changing IMAGE.  Use zero line spacing, choose row heights
+that accommodate the tallest glyph on each row and fit each line to
+the available width.  See `lispm-ui-text-wrap-pixels'.
 
 On a terminal or with nil IMAGE, place the single line ALT above the
-text and count INDENT in columns.  Image maps and text buttons remain
-attached to their original objects on graphical displays."
+text and count INDENT in columns.  Keep text controls on terminals and
+inline graphics on graphical displays even when IMAGE is nil."
   (cl-check-type image (or null (satisfies lispm-ui-figure--image-p)))
   (cl-check-type lines (satisfies proper-list-p))
   (cl-check-type row-height (integer 1 *))
@@ -99,7 +126,12 @@ attached to their original objects on graphical displays."
     (if (or (null image) (lispm-ui-tty-p))
         (lispm-ui-figure--fallback
          alt (if caption (cons (cons row-height caption) rows) rows) indent)
-      (let* ((left (when (> indent 0) (lispm-ui-text-space indent)))
+      (let* ((centered (lispm-ui-figure--centered image))
+             (left (when (> indent 0) (lispm-ui-text-space indent)))
+             ;; A font-height indent can push a short final slice down.
+             (inset (when left
+                      (propertize " " 'display
+                                  `(space :width (,indent) :height (1) :ascent 100))))
              (column (if stacked left (lispm-ui-text-to (+ indent width gap))))
              (end (propertize "\n" 'line-height t))
              (y 0))
@@ -107,16 +139,19 @@ attached to their original objects on graphical displays."
          (mapconcat
           #'identity
           (cl-loop while (< y height)
-                   for row = (unless stacked (pop rows))
+                   for row = (unless stacked (car rows))
                    for pixels = (or (car row) row-height)
                    for band = (min pixels (- height y))
-                   for slice = (list (list 'slice 0 y width band) image)
-                   collect (concat left
+                   for slice = (list (list 'slice 0 y width band) centered)
+                   collect (concat inset
                                    (propertize " " 'display slice 'rear-nonsticky t)
-                                   (when row column)
-                                   (when (and row (< band pixels))
-                                     (lispm-ui-figure--strut pixels))
-                                   (cdr row) end)
+                                   ;; An empty row needs no alignment space.
+                                   ;; Its font height could exceed the band.
+                                   (when (and row (= band pixels))
+                                     (let ((text (cdr (pop rows))))
+                                       (unless (equal text "")
+                                         (concat column text))))
+                                   end)
                    do (cl-incf y band)))
          (when caption
            (let ((row (unless stacked (pop rows))))

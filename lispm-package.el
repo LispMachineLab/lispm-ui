@@ -433,7 +433,8 @@ be confirmed to meet `lispm-package-minimum-emacs-version'."
      "        custom-file (expand-file-name \"custom.el\" state-dir)\n"
      "        auto-save-list-file-prefix\n"
      "        (expand-file-name \"auto-save-list/.saves-\" state-dir))\n"
-     "  (when (fboundp 'startup-redirect-eln-cache)\n"
+     "  (when (and (fboundp 'startup-redirect-eln-cache)\n"
+     "             (bound-and-true-p native-comp-eln-load-path))\n"
      "    (startup-redirect-eln-cache (expand-file-name \"eln-cache\" state-dir)))\n"
      "  (require 'lispm-ui)\n"
      "  (setq lispm-kit-app-bundle-directory app-root\n"
@@ -597,14 +598,16 @@ Fold case when CASE-INSENSITIVE is non-nil."
     (if case-insensitive (downcase norm) norm)))
 
 (defun lispm-package--path-within-p (child parent &optional case-insensitive)
-  "Return non-nil when CHILD equals or is inside PARENT."
+  "Return non-nil when CHILD equals or is inside PARENT.
+Fold case when CASE-INSENSITIVE is non-nil."
   (let ((c (lispm-package--canonical-path child case-insensitive))
         (p (lispm-package--canonical-path parent case-insensitive)))
     (or (equal c p)
         (string-prefix-p (concat p "/") c))))
 
 (defun lispm-package--paths-overlap-p (path-a path-b &optional case-insensitive)
-  "Return non-nil when PATH-A and PATH-B are equal or nested inside each other."
+  "Return non-nil when PATH-A and PATH-B are equal or nested inside each other.
+Fold case when CASE-INSENSITIVE is non-nil."
   (or (lispm-package--path-within-p path-a path-b case-insensitive)
       (lispm-package--path-within-p path-b path-a case-insensitive)))
 

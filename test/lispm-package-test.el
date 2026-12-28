@@ -838,7 +838,8 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
                                              "none"))))))))
               (should (eql (car res) 0))
               (should (string-match-p "OK|cl=t|" (cdr res)))
-              (when (fboundp 'startup-redirect-eln-cache)
+              (when (and (fboundp 'startup-redirect-eln-cache)
+                         (bound-and-true-p native-comp-eln-load-path))
                 (should (string-match-p "sl-state" (cdr res))))))
           ;; 6. On macOS, a runtime whose --version exits 42 fails preflight.
           (when (eq system-type 'darwin)

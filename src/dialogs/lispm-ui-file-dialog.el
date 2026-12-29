@@ -858,7 +858,7 @@ Return the file chosen, `cancel', or nil while the dialog stays."
        (lispm-ui-file-dialog--sort dialog)
        nil)
       (`(row . ,index)
-       (let ((same-row (or (not lispm-ui-modal--active-touch-double)
+       (let ((same-row (or (not (lispm-ui-modal-mouse-up-p event))
                            (eql index (lispm-ui-file-dialog--dialog-selected dialog)))))
          (lispm-ui-file-dialog--select dialog index)
          (when (and double same-row) (lispm-ui-file-dialog--open dialog))))
@@ -907,6 +907,9 @@ cancelled; return the file, or nil."
                     ((lispm-ui-modal-mouse-down-p event)
                      (unless (lispm-ui-modal-over event frame)
                        (lispm-ui-modal-raise frame))
+                     (lispm-ui-file-dialog--click frame dialog event))
+                    ((and (lispm-ui-modal-mouse-up-p event)
+                          (memq 'double (event-modifiers event)))
                      (lispm-ui-file-dialog--click frame dialog event))
                     (wheel
                      (if (not (lispm-ui-modal-over event frame))

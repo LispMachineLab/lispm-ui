@@ -112,6 +112,10 @@
                           :value-face 'lispm-ui-form-area
                           :value (concat shown (make-string (max 0 (- lines 1 (cl-count ?\n shown))) ?\n))
                           :lispm-form-group group
+                          :lispm-form-props props
+                          :lispm-read-only (and (or (plist-get props :read-only)
+                                                    (plist-get props :disabled))
+                                                t)
                           :notify (lambda (widget &optional _child event)
                                     (unless (eq (car-safe event) 'before-change)
                                       (lispm-ui-form--changed key (widget-value widget))

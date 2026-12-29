@@ -51,6 +51,9 @@
 (defvar lispm-ui-modal--active-touch nil
   "Touchpoint ID currently tracked by an active modal event loop, or nil.")
 
+(defvar lispm-ui-modal--active-touch-frame nil
+  "Frame owning the currently tracked touchpoint, or nil.")
+
 (defvar lispm-ui-modal--active-touch-start nil
   "Starting `(WINDOW X Y)' of the currently tracked touchpoint, or nil.")
 
@@ -69,9 +72,16 @@
 (defvar lispm-ui-modal--hold-consumed-release nil
   "Non-nil when the most recent `lispm-ui-modal-hold' exited via pointer release.")
 
+(defun lispm-ui-modal--posn-frame (posn)
+  "Return the frame associated with position list POSN, or nil."
+  (let ((w (and (consp posn) (posn-window posn))))
+    (cond ((windowp w) (window-frame w))
+          ((framep w) w))))
+
 (defun lispm-ui-modal--clear-touch-screen-tool ()
   "Clear modal and Emacs touch-screen tracking state after a touch ends."
   (setq lispm-ui-modal--active-touch nil
+        lispm-ui-modal--active-touch-frame nil
         lispm-ui-modal--active-touch-start nil
         lispm-ui-modal--active-touch-double nil)
   (when (and (boundp 'touch-screen-current-timer)
@@ -125,8 +135,8 @@
 
 (defun lispm-ui-modal--normalize-touch-event (event)
   "Translate a raw `touchscreen-*' EVENT into the corresponding mouse event.
-Return a synthetic `down-mouse-1', `double-down-mouse-1', `mouse-movement',
-`mouse-1', or `C-g' event for the tracked touchpoint, nil for ignored
+Return a synthetic `down-mouse-1', `mouse-movement', `mouse-1',
+`double-mouse-1', or `C-g' event for the tracked touchpoint, nil for ignored
 secondary touchpoints, or EVENT unchanged when it is not a touch event."
   (pcase (car-safe event)
     ('touchscreen-begin
@@ -140,22 +150,29 @@ secondary touchpoints, or EVENT unchanged when it is not a touch event."
                 (dbl (lispm-ui-modal--double-tap-p posn now))
                 (xy (posn-x-y posn)))
            (setq lispm-ui-modal--active-touch id
+                 lispm-ui-modal--active-touch-frame (lispm-ui-modal--posn-frame posn)
                  lispm-ui-modal--active-touch-start
                  (and (consp xy) (list (posn-window posn) (car xy) (cdr xy)))
                  lispm-ui-modal--active-touch-double (and dbl t)
                  lispm-ui-modal--last-tap (if dbl nil lispm-ui-modal--last-tap))
-           (list (if dbl 'double-down-mouse-1 'down-mouse-1) posn)))))
+           (list 'down-mouse-1 posn)))))
     ('touchscreen-update
-     (let ((active (lispm-ui-modal--tracked-touch-id)))
+     (let ((active (lispm-ui-modal--tracked-touch-id))
+           (points (cadr event)))
        (when active
-         (if-let* ((entry (assq active (cadr event))))
+         (if-let* ((entry (assq active points)))
              (progn
                (unless (lispm-ui-modal--stationary-tap-p (cdr entry))
                  (setq lispm-ui-modal--active-touch-start nil))
                (list 'mouse-movement (cdr entry)))
-           (lispm-ui-modal--clear-touch-screen-tool)
-           (setq lispm-ui-modal--last-tap nil)
-           ?\C-g))))
+           (let ((upd-frame (and (consp points)
+                                 (lispm-ui-modal--posn-frame (cdar points)))))
+             (when (or (null lispm-ui-modal--active-touch-frame)
+                       (null upd-frame)
+                       (eq upd-frame lispm-ui-modal--active-touch-frame))
+               (lispm-ui-modal--clear-touch-screen-tool)
+               (setq lispm-ui-modal--last-tap nil)
+               ?\C-g))))))
     ('touchscreen-end
      (pcase-let ((`(,id . ,posn) (cadr event))
                  (canceled (caddr event))
@@ -171,7 +188,10 @@ secondary touchpoints, or EVENT unchanged when it is not a touch event."
                    (list (lispm-ui-modal--posn-time posn)
                          (posn-window posn) (posn-point posn)
                          (car xy) (cdr xy))))
-           (if canceled ?\C-g (list 'mouse-1 posn))))))
+           (cond
+            (canceled ?\C-g)
+            ((and was-double stationary) (list 'double-mouse-1 posn))
+            (t (list 'mouse-1 posn)))))))
     (_ event)))
 
 (defun lispm-ui-modal-with-raw-input (body-fn)
@@ -189,8 +209,13 @@ requiring IME text entry wrap themselves with `lispm-ui-modal-with-text-input'."
          (reset-tc (and has-tc (not (null old-tc)))))
     (when (and outermost
                (null lispm-ui-modal--active-touch)
-               (boundp 'touch-screen-current-tool))
-      (setq lispm-ui-modal--active-touch (car-safe touch-screen-current-tool)))
+               (boundp 'touch-screen-current-tool)
+               (consp touch-screen-current-tool))
+      (let ((win (nth 1 touch-screen-current-tool)))
+        (setq lispm-ui-modal--active-touch (car touch-screen-current-tool)
+              lispm-ui-modal--active-touch-frame
+              (cond ((windowp win) (window-frame win))
+                    ((framep win) win)))))
     (unwind-protect
         (let ((lispm-ui-modal--raw-depth (1+ lispm-ui-modal--raw-depth))
               (overriding-text-conversion-style nil)
@@ -202,6 +227,7 @@ requiring IME text entry wrap themselves with `lispm-ui-modal-with-text-input'."
           (funcall body-fn))
       (when outermost
         (setq lispm-ui-modal--active-touch nil
+              lispm-ui-modal--active-touch-frame nil
               lispm-ui-modal--active-touch-start nil
               lispm-ui-modal--active-touch-double nil
               lispm-ui-modal--last-tap nil))
@@ -214,10 +240,9 @@ requiring IME text entry wrap themselves with `lispm-ui-modal-with-text-input'."
   "Call BODY-FN with normal Android text conversion restored for nested prompts."
   (let* ((saved lispm-ui-modal--saved-text-conversion)
          (buf (car-safe saved))
-         (style (cdr-safe saved))
-         (overriding-text-conversion-style t))
+         (style (cdr-safe saved)))
     (unwind-protect
-        (progn
+        (let ((overriding-text-conversion-style t))
           (when (and style (buffer-live-p buf) (fboundp 'set-text-conversion-style))
             (with-current-buffer buf
               (set-text-conversion-style style t)))

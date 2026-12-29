@@ -133,8 +133,8 @@
     (should (= calls 1))))
 
 (ert-deftest lispm-ui-modal-double-tap-requires-same-row-and-stationary-tap ()
-  "Two rapid stationary taps on the same target synthesize `double-down-mouse-1',
-while adjacent rows, dragged contacts, and a third tap stay single `down-mouse-1'."
+  "Two rapid stationary taps on the same target synthesize `double-mouse-1' on release,
+while adjacent rows, dragged contacts, and a third tap stay single `mouse-1'."
   (let* ((now 200.0)
          (double-click-time 500)
          (win (selected-window))
@@ -143,13 +143,13 @@ while adjacent rows, dragged contacts, and a third tap stay single `down-mouse-1
          (far (lispm-ui-android-test--posn win 5 '(80 . 30)))
          (events (list (list 'touchscreen-begin (cons 1 row1))
                        (list 'touchscreen-end (cons 1 row1) nil)
-                       ;; Adjacent row (20px away) -> single down, not double.
+                       ;; Adjacent row (20px away) -> single tap.
                        (list 'touchscreen-begin (cons 2 row2))
                        (list 'touchscreen-end (cons 2 row2) nil)
-                       ;; Second stationary tap on row2 -> double-down-mouse-1.
+                       ;; Second stationary tap on row2 -> double-mouse-1 on release.
                        (list 'touchscreen-begin (cons 3 row2))
                        (list 'touchscreen-end (cons 3 row2) nil)
-                       ;; Third tap must NOT rearm another double-down-mouse-1.
+                       ;; Third tap must NOT rearm another double-mouse-1.
                        (list 'touchscreen-begin (cons 4 row2))
                        ;; Dragged away and back to row2 must NOT arm double-tap.
                        (list 'touchscreen-update (list (cons 4 far)))
@@ -169,9 +169,34 @@ while adjacent rows, dragged contacts, and a third tap stay single `down-mouse-1
     (should (equal (nreverse seen)
                    '(down-mouse-1 mouse-1
                                   down-mouse-1 mouse-1
-                                  double-down-mouse-1 mouse-1
+                                  down-mouse-1 double-mouse-1
                                   down-mouse-1 mouse-movement mouse-1
                                   down-mouse-1 mouse-1)))))
+
+(ert-deftest lispm-ui-modal-with-text-input-restores-override-before-reset ()
+  "`lispm-ui-modal-with-text-input' exits override scope before suspending IME again."
+  (let* ((orig-buf (generate-new-buffer " *lispm-ui-nested-tc*"))
+         (tc-calls nil))
+    (unwind-protect
+        (with-current-buffer orig-buf
+          (setq-local text-conversion-style 'action)
+          (let ((overriding-text-conversion-style 'action))
+            (cl-letf (((symbol-function 'set-text-conversion-style)
+                       (lambda (style &optional inhibit)
+                         (push (list style inhibit overriding-text-conversion-style)
+                               tc-calls)
+                         (setq-local text-conversion-style style))))
+              (lispm-ui-modal-with-raw-input
+               (lambda ()
+                 (lispm-ui-modal-with-text-input
+                  (lambda ()
+                    (should (eq overriding-text-conversion-style t)))))))))
+      (should (equal (nreverse tc-calls)
+                     '((nil nil nil)
+                       (action t t)
+                       (nil nil nil)
+                       (action t action))))
+      (kill-buffer orig-buf))))
 
 (ert-deftest lispm-ui-modal-nested-hold-propagates-touch-completion ()
   "Completing a nested `lispm-ui-modal-hold' clears the outer loop's active touch."
@@ -293,6 +318,7 @@ while adjacent rows, dragged contacts, and a third tap stay single `down-mouse-1
                  (locked :type text :label "Locked" :read-only t :value "RO")
                  (secret :type password :label "Secret" :value "pw")
                  (notes :type text-area :label "Notes" :value "line1")
+                 (ro-notes :type text-area :label "RO Notes" :read-only t :value "fixed")
                  (when :type date :label "Date" :value "2026-12-30"))
                :on-submit (lambda (vals) (setq submitted vals)))))
     (unwind-protect
@@ -301,6 +327,7 @@ while adjacent rows, dragged contacts, and a third tap stay single `down-mouse-1
                  (locked-w (alist-get 'locked (lispm-ui-form-widgets buf)))
                  (pw-w (alist-get 'secret (lispm-ui-form-widgets buf)))
                  (notes-w (alist-get 'notes (lispm-ui-form-widgets buf)))
+                 (ro-notes-w (alist-get 'ro-notes (lispm-ui-form-widgets buf)))
                  (input-pos (next-single-property-change (point-min) 'lispm-ui-input))
                  (btn-pos (save-excursion
                             (goto-char (point-min))
@@ -313,6 +340,11 @@ while adjacent rows, dragged contacts, and a third tap stay single `down-mouse-1
             (should-not (lispm-ui-form--keyboard-at-point-p))
             ;; Read-only text widget -> nil and OSK suppressed.
             (goto-char (widget-field-start locked-w))
+            (lispm-ui-form--keep-point)
+            (should (null text-conversion-style))
+            (should-not (lispm-ui-form--keyboard-at-point-p))
+            ;; Read-only multiline text-area -> nil and OSK suppressed.
+            (goto-char (widget-field-start ro-notes-w))
             (lispm-ui-form--keep-point)
             (should (null text-conversion-style))
             (should-not (lispm-ui-form--keyboard-at-point-p))

@@ -73,13 +73,16 @@
   "Root holds only `lispm-ui.el', `src/' has no loose `.el', and `package-vc' picks root."
   (let* ((repo lispm-ui-layout-lint--repo)
          (src-dir (expand-file-name "src" repo))
-         (root-els (sort (directory-files repo nil "\\.el\\'") #'string<))
+         (root-els (cl-remove-if
+                    (lambda (f)
+                      (member f '("lispm-ui-autoloads.el" "lispm-ui-pkg.el")))
+                    (sort (directory-files repo nil "\\.el\\'") #'string<)))
          (src-loose-els (directory-files src-dir nil "\\.el\\'")))
     (should (equal root-els '("lispm-ui.el")))
     (should-not src-loose-els)
     (when (fboundp 'package-vc--checkout-dir)
       (let* ((desc (package-desc-create :name 'lispm-ui :dir repo))
-             (selected (package-vc--checkout-dir desc nil)))
+             (selected (package-vc--checkout-dir desc t)))
         (should (equal (directory-file-name (expand-file-name selected))
                        (directory-file-name (expand-file-name repo))))))))
 

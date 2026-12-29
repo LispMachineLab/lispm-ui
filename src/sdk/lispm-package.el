@@ -382,9 +382,9 @@ be confirmed to meet `lispm-package-minimum-emacs-version'."
      "              (when (file-directory-p child)\n"
      "                (setq extra (append extra (list child)))\n"
      "                (funcall walk child))))))\n"
+     "  (funcall walk ui-dir)\n"
      "  (funcall walk app-dir)\n"
      "  (funcall walk deps-dir)\n"
-     "  (funcall walk ui-dir)\n"
      "  (setq load-path\n"
      "        (append extra\n"
      "                (seq-filter\n"
@@ -870,11 +870,13 @@ inside SOURCE."
       (let ((copy-directory-create-symlink nil))
         (copy-directory src staged-app t t nil)))))
 
-(defun lispm-package--copy-sdk-sources (source dest visited exclude-dirs
-                                               seen-files root-dir case-insensitive)
-  "Copy `lispm-*.el' sources from SOURCE into DEST, dereferencing symlinks.
-Skips dot-files, bytecode (`.elc'), and directories in EXCLUDE-DIRS.
-Returns the number of `.el' source files copied."
+(defun lispm-package--copy-sdk-tree (source dest visited exclude-dirs
+                                            seen-files root-dir case-insensitive
+                                            label &optional file-regexp)
+  "Copy files from SDK SOURCE tree into DEST, dereferencing symlinks.
+Skips hidden entries and directories in EXCLUDE-DIRS.  When FILE-REGEXP is
+non-nil, copies only files whose basenames match FILE-REGEXP.
+Returns the number of files copied."
   (let* ((is-link (file-symlink-p source))
          (target (if is-link (file-truename source) source)))
     (when (and is-link (not (file-exists-p target)))
@@ -891,18 +893,20 @@ Returns the number of `.el' source files copied."
           (dolist (child (directory-files target nil "\\`[^.]"))
             (setq copied
                   (+ copied
-                     (lispm-package--copy-sdk-sources
+                     (lispm-package--copy-sdk-tree
                       (file-name-concat target child)
                       (file-name-concat dest child)
                       (cons true-dir visited)
-                      exclude-dirs seen-files root-dir case-insensitive)))))
+                      exclude-dirs seen-files root-dir case-insensitive
+                      label file-regexp)))))
         copied))
-     ((string-match-p "\\`lispm-.*\\.el\\'" (file-name-nondirectory source))
+     ((or (null file-regexp)
+          (string-match-p file-regexp (file-name-nondirectory source)))
       (let ((parent (file-name-directory (directory-file-name dest))))
         (when (and parent (not (file-directory-p parent)))
           (make-directory parent t)))
       (lispm-package--record-dest-file
-       dest root-dir source seen-files case-insensitive "SDK source")
+       dest root-dir source seen-files case-insensitive label)
       (copy-file target dest t t t)
       1)
      (t 0))))
@@ -911,8 +915,8 @@ Returns the number of `.el' source files copied."
                                         &optional output-dir stage-root final-app)
   "Copy LispM UI sources, icons, and i18n catalogs from SDK-DIR into DEST-DIR.
 OUTPUT-DIR, STAGE-ROOT, and FINAL-APP are excluded from recursive copies.
-Only `lispm-*.el' sources are copied (never `.elc' bytecode), and symlinks
-are materialized so the staged bundle stays relocatable."
+Only `lispm-*.el' sources are copied (never `.elc' bytecode), hidden entries
+are skipped, and symlinks are materialized for relocatability."
   (make-directory dest-dir t)
   (let* ((ci (lispm-package--case-insensitive-dir-p dest-dir))
          (src-dir (expand-file-name "src" sdk-dir))
@@ -928,9 +932,10 @@ are materialized so the staged bundle stays relocatable."
                        src-dir output-dir stage-root final-app ci)))
         (setq copied
               (+ copied
-                 (lispm-package--copy-sdk-sources
+                 (lispm-package--copy-sdk-tree
                   src-dir (expand-file-name "src" dest-dir)
-                  nil excludes seen-files dest-dir ci)))))
+                  nil excludes seen-files dest-dir ci
+                  "SDK source" "\\`lispm-.*\\.el\\'")))))
     (when (zerop copied)
       (signal 'lispm-package-missing-asset-error
               (list (format "No lispm-*.el files found in SDK directory: %s"
@@ -940,9 +945,9 @@ are materialized so the staged bundle stays relocatable."
         (when (file-directory-p src)
           (let ((excludes (lispm-package--exclude-dirs-for-source
                            src output-dir stage-root final-app ci)))
-            (lispm-package--copy-entry
+            (lispm-package--copy-sdk-tree
              src (expand-file-name sub dest-dir)
-             excludes seen-files dest-dir ci "SDK asset")))))))
+             nil excludes seen-files dest-dir ci "SDK asset")))))))
 
 (defun lispm-package--stage-app-files (spec app-lisp-dir
                                             &optional output-dir stage-root final-app)
@@ -1287,7 +1292,7 @@ to t on macOS and nil elsewhere.  Return the path to the built `.app'."
 (defun lispm-package--usage ()
   "Return the CLI usage text for `lispm-package-batch-build'."
   (concat
-   "Usage: emacs -Q --batch -L <lispm-ui> -l lispm-package -f lispm-package-batch-build -- [OPTIONS]\n"
+   "Usage: emacs -Q --batch -L <lispm-ui> -l lispm-ui -l lispm-package -f lispm-package-batch-build -- [OPTIONS]\n"
    "  --manifest FILE      App manifest (.eld plist)\n"
    "  --runtime PATH       Path to compatible macOS Emacs.app\n"
    "  --output DIR         Output directory for <Name>.app\n"

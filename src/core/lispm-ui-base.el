@@ -39,13 +39,14 @@
 (define-error 'lispm-ui-error "LispM UI error")
 
 (defun lispm-ui--resolve-directory (file)
-  "Return the LispM UI root directory holding `i18n/' or `icons/' above FILE."
+  "Return the LispM UI root directory above FILE."
   (let* ((start (and file (file-name-directory file)))
          (dir start)
          (found nil))
     (dotimes (_ 4)
       (when (and (not found) dir)
-        (if (or (file-directory-p (expand-file-name "i18n" dir))
+        (if (or (file-exists-p (expand-file-name "lispm-ui.el" dir))
+                (file-directory-p (expand-file-name "i18n" dir))
                 (file-directory-p (expand-file-name "icons" dir)))
             (setq found dir)
           (let ((parent (file-name-directory (directory-file-name dir))))

@@ -1631,9 +1631,11 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
                 (ignore-errors
                   (make-symbolic-link (expand-file-name "external-base.el" ext)
                                       (expand-file-name "lispm-ui-base.el" core))
-                  ;; Hidden Emacs lockfile symlink pointing to nonexistent target must be skipped.
+                  ;; Hidden Emacs lockfile symlink and excluded `.elc' dangling link must be skipped.
                   (make-symbolic-link "user@host.1234"
                                       (expand-file-name ".#lispm-ui-base.el" core))
+                  (make-symbolic-link "/nonexistent/stale.elc"
+                                      (expand-file-name "stale.elc" core))
                   t))
           (unless symlink-ok
             (copy-file (expand-file-name "external-base.el" ext)

@@ -878,11 +878,16 @@ Skips hidden entries and directories in EXCLUDE-DIRS.  When FILE-REGEXP is
 non-nil, copies only files whose basenames match FILE-REGEXP.
 Returns the number of files copied."
   (let* ((is-link (file-symlink-p source))
-         (target (if is-link (file-truename source) source)))
-    (when (and is-link (not (file-exists-p target)))
-      (signal 'lispm-package-missing-asset-error
-              (list (format "Unresolved symbolic link %s -> %s" source is-link))))
+         (target (if is-link (file-truename source) source))
+         (leaf (file-name-nondirectory source))
+         (matches-file (or (null file-regexp)
+                           (string-match-p file-regexp leaf))))
     (cond
+     ((and is-link (not (file-exists-p target)))
+      (if matches-file
+          (signal 'lispm-package-missing-asset-error
+                  (list (format "Unresolved symbolic link %s -> %s" source is-link)))
+        0))
      ((file-directory-p target)
       (let ((true-dir (lispm-package--canonical-path target case-insensitive))
             (copied 0))
@@ -900,8 +905,7 @@ Returns the number of files copied."
                       exclude-dirs seen-files root-dir case-insensitive
                       label file-regexp)))))
         copied))
-     ((or (null file-regexp)
-          (string-match-p file-regexp (file-name-nondirectory source)))
+     (matches-file
       (let ((parent (file-name-directory (directory-file-name dest))))
         (when (and parent (not (file-directory-p parent)))
           (make-directory parent t)))
@@ -936,9 +940,10 @@ are skipped, and symlinks are materialized for relocatability."
                   src-dir (expand-file-name "src" dest-dir)
                   nil excludes seen-files dest-dir ci
                   "SDK source" "\\`lispm-.*\\.el\\'")))))
-    (when (zerop copied)
+    (when (or (zerop copied)
+              (not (file-exists-p (expand-file-name "lispm-ui.el" dest-dir))))
       (signal 'lispm-package-missing-asset-error
-              (list (format "No lispm-*.el files found in SDK directory: %s"
+              (list (format "Missing lispm-ui.el entry point in SDK directory: %s"
                             sdk-dir))))
     (dolist (sub '("icons" "i18n"))
       (let ((src (expand-file-name sub sdk-dir)))

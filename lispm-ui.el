@@ -154,13 +154,14 @@
         (add-to-list 'load-path entry)))))
 
 (eval-when-compile
-  (let* ((file (or (bound-and-true-p byte-compile-current-file)
+  (let* ((bc (bound-and-true-p byte-compile-current-file))
+         (file (or (and (stringp bc)
+                        (string= (file-name-nondirectory bc) "lispm-ui.el")
+                        bc)
                    load-file-name buffer-file-name))
          (dir (and file (file-name-directory file)))
-         (src-dir (and dir
-                       (let ((sub (expand-file-name "src" dir)))
-                         (if (file-directory-p sub) sub dir)))))
-    (when src-dir
+         (src-dir (and dir (expand-file-name "src" dir))))
+    (when (and src-dir (file-directory-p src-dir))
       (dolist (entry (directory-files src-dir t "\\`[^.]"))
         (when (file-directory-p entry)
           (add-to-list 'load-path entry))))))

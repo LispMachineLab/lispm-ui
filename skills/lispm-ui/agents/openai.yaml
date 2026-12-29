@@ -1,0 +1,4 @@
+interface:
+  display_name: "LispM UI"
+  short_description: "Build, test and package Emacs apps with LispM UI"
+  default_prompt: "Use $lispm-ui to build an independent Emacs app with keyboard and pointer controls and verify it against the pinned SDK."

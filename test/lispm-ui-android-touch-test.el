@@ -133,7 +133,7 @@
     (should (= calls 1))))
 
 (ert-deftest lispm-ui-modal-double-tap-requires-same-row-and-stationary-tap ()
-  "Two rapid stationary taps on the same target synthesize `double-mouse-1' on release,
+  "Two rapid stationary taps on the same target synthesize `lispm-ui-touch-double-tap',
 while adjacent rows, dragged contacts, and a third tap stay single `mouse-1'."
   (let* ((now 200.0)
          (double-click-time 500)
@@ -146,10 +146,10 @@ while adjacent rows, dragged contacts, and a third tap stay single `mouse-1'."
                        ;; Adjacent row (20px away) -> single tap.
                        (list 'touchscreen-begin (cons 2 row2))
                        (list 'touchscreen-end (cons 2 row2) nil)
-                       ;; Second stationary tap on row2 -> double-mouse-1 on release.
+                       ;; Second stationary tap on row2 -> lispm-ui-touch-double-tap.
                        (list 'touchscreen-begin (cons 3 row2))
                        (list 'touchscreen-end (cons 3 row2) nil)
-                       ;; Third tap must NOT rearm another double-mouse-1.
+                       ;; Third tap must NOT rearm another double tap.
                        (list 'touchscreen-begin (cons 4 row2))
                        ;; Dragged away and back to row2 must NOT arm double-tap.
                        (list 'touchscreen-update (list (cons 4 far)))
@@ -169,7 +169,7 @@ while adjacent rows, dragged contacts, and a third tap stay single `mouse-1'."
     (should (equal (nreverse seen)
                    '(down-mouse-1 mouse-1
                                   down-mouse-1 mouse-1
-                                  down-mouse-1 double-mouse-1
+                                  down-mouse-1 lispm-ui-touch-double-tap
                                   down-mouse-1 mouse-movement mouse-1
                                   down-mouse-1 mouse-1)))))
 

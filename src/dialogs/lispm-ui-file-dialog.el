@@ -858,10 +858,8 @@ Return the file chosen, `cancel', or nil while the dialog stays."
        (lispm-ui-file-dialog--sort dialog)
        nil)
       (`(row . ,index)
-       (let ((same-row (or (not (lispm-ui-modal-mouse-up-p event))
-                           (eql index (lispm-ui-file-dialog--dialog-selected dialog)))))
-         (lispm-ui-file-dialog--select dialog index)
-         (when (and double same-row) (lispm-ui-file-dialog--open dialog))))
+       (lispm-ui-file-dialog--select dialog index)
+       (when double (lispm-ui-file-dialog--open dialog)))
       (`(scroll . ,part)
        (let ((top (lispm-ui-file-dialog--dialog-top dialog)))
          (pcase part
@@ -892,6 +890,23 @@ Return the file chosen, `cancel', or nil while the dialog stays."
     (cond ((memq basic '(wheel-down mouse-5 double-wheel-down triple-wheel-down)) 3)
           ((memq basic '(wheel-up mouse-4 double-wheel-up triple-wheel-up)) -3))))
 
+(defun lispm-ui-file-dialog--touch-double-tap (frame dialog event)
+  "Open a file or folder row when both taps of touch EVENT hit the same row."
+  (pcase-let* ((`(,_ ,first-posn ,second-posn) event)
+               (layout (lispm-ui-file-dialog--layout))
+               (p1 (lispm-ui-modal-over (list 'mouse-1 first-posn) frame))
+               (p2 (lispm-ui-modal-over (list 'mouse-1 second-posn) frame))
+               (xy1 (and p1 (posn-x-y p1)))
+               (xy2 (and p2 (posn-x-y p2)))
+               (hit1 (and xy1 (lispm-ui-file-dialog--hit dialog layout (car xy1) (cdr xy1))))
+               (hit2 (and xy2 (lispm-ui-file-dialog--hit dialog layout (car xy2) (cdr xy2)))))
+    (if (and (eq (car-safe hit1) 'row)
+             (equal hit1 hit2))
+        (progn
+          (lispm-ui-file-dialog--select dialog (cdr hit2))
+          (lispm-ui-file-dialog--open dialog))
+      'ignore)))
+
 (defun lispm-ui-file-dialog--loop (frame dialog)
   "Read events for DIALOG, shown in FRAME, until a file is chosen or it is
 cancelled; return the file, or nil."
@@ -908,9 +923,8 @@ cancelled; return the file, or nil."
                      (unless (lispm-ui-modal-over event frame)
                        (lispm-ui-modal-raise frame))
                      (lispm-ui-file-dialog--click frame dialog event))
-                    ((and (lispm-ui-modal-mouse-up-p event)
-                          (memq 'double (event-modifiers event)))
-                     (lispm-ui-file-dialog--click frame dialog event))
+                    ((eq (car-safe event) 'lispm-ui-touch-double-tap)
+                     (lispm-ui-file-dialog--touch-double-tap frame dialog event))
                     (wheel
                      (if (not (lispm-ui-modal-over event frame))
                          'ignore

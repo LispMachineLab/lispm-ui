@@ -58,7 +58,7 @@
   "Starting `(WINDOW X Y)' of the currently tracked touchpoint, or nil.")
 
 (defvar lispm-ui-modal--active-touch-double nil
-  "Non-nil when the currently tracked touchpoint began as a double tap.")
+  "First tap position list when the current touch began as a double tap.")
 
 (defvar lispm-ui-modal--last-tap nil
   "Last completed stationary tap `(TIME WINDOW POINT X Y)' for double-tap.")
@@ -119,25 +119,26 @@
       (float-time))))
 
 (defun lispm-ui-modal--double-tap-p (posn now)
-  "Return non-nil when tap POSN at time NOW continues `lispm-ui-modal--last-tap'."
+  "Return the first tap position when POSN at NOW continues the prior tap."
   (when-let* ((double-click-time)
               (prev lispm-ui-modal--last-tap)
               (xy (posn-x-y posn))
               (fuzz (lispm-ui-modal--tap-fuzz)))
-    (pcase-let ((`(,pt ,pwin ,ppoint ,px ,py) prev))
-      (and (eq (posn-window posn) pwin)
-           (or (null ppoint) (eql (posn-point posn) ppoint))
-           (or (eq double-click-time t)
-               (and (numberp double-click-time)
-                    (<= (- now pt) (/ double-click-time 1000.0))))
-           (<= (abs (- (car xy) px)) fuzz)
-           (<= (abs (- (cdr xy) py)) fuzz)))))
+    (pcase-let ((`(,pt ,pwin ,ppoint ,px ,py ,pposn) prev))
+      (when (and (eq (posn-window posn) pwin)
+                 (or (null ppoint) (eql (posn-point posn) ppoint))
+                 (or (eq double-click-time t)
+                     (and (numberp double-click-time)
+                          (<= (- now pt) (/ double-click-time 1000.0))))
+                 (<= (abs (- (car xy) px)) fuzz)
+                 (<= (abs (- (cdr xy) py)) fuzz))
+        pposn))))
 
 (defun lispm-ui-modal--normalize-touch-event (event)
   "Translate a raw `touchscreen-*' EVENT into the corresponding mouse event.
 Return a synthetic `down-mouse-1', `mouse-movement', `mouse-1',
-`double-mouse-1', or `C-g' event for the tracked touchpoint, nil for ignored
-secondary touchpoints, or EVENT unchanged when it is not a touch event."
+`lispm-ui-touch-double-tap', or `C-g' event for the tracked touchpoint,
+nil for ignored secondary touchpoints, or EVENT unchanged otherwise."
   (pcase (car-safe event)
     ('touchscreen-begin
      (pcase-let ((`(,id . ,posn) (cadr event))
@@ -147,14 +148,14 @@ secondary touchpoints, or EVENT unchanged when it is not a touch event."
          (setq active nil))
        (when (null active)
          (let* ((now (lispm-ui-modal--posn-time posn))
-                (dbl (lispm-ui-modal--double-tap-p posn now))
+                (first-posn (lispm-ui-modal--double-tap-p posn now))
                 (xy (posn-x-y posn)))
            (setq lispm-ui-modal--active-touch id
                  lispm-ui-modal--active-touch-frame (lispm-ui-modal--posn-frame posn)
                  lispm-ui-modal--active-touch-start
                  (and (consp xy) (list (posn-window posn) (car xy) (cdr xy)))
-                 lispm-ui-modal--active-touch-double (and dbl t)
-                 lispm-ui-modal--last-tap (if dbl nil lispm-ui-modal--last-tap))
+                 lispm-ui-modal--active-touch-double first-posn
+                 lispm-ui-modal--last-tap (if first-posn nil lispm-ui-modal--last-tap))
            (list 'down-mouse-1 posn)))))
     ('touchscreen-update
      (let ((active (lispm-ui-modal--tracked-touch-id))
@@ -179,18 +180,19 @@ secondary touchpoints, or EVENT unchanged when it is not a touch event."
                  (active (lispm-ui-modal--tracked-touch-id)))
        (when (and active (eql id active))
          (let ((xy (posn-x-y posn))
-               (was-double lispm-ui-modal--active-touch-double)
+               (first-posn lispm-ui-modal--active-touch-double)
                (stationary (and (not canceled)
                                 (lispm-ui-modal--stationary-tap-p posn))))
            (lispm-ui-modal--clear-touch-screen-tool)
            (setq lispm-ui-modal--last-tap
-                 (when (and stationary (not was-double) (consp xy))
+                 (when (and stationary (not first-posn) (consp xy))
                    (list (lispm-ui-modal--posn-time posn)
                          (posn-window posn) (posn-point posn)
-                         (car xy) (cdr xy))))
+                         (car xy) (cdr xy) posn)))
            (cond
             (canceled ?\C-g)
-            ((and was-double stationary) (list 'double-mouse-1 posn))
+            ((and first-posn stationary)
+             (list 'lispm-ui-touch-double-tap first-posn posn))
             (t (list 'mouse-1 posn)))))))
     (_ event)))
 
@@ -337,8 +339,9 @@ Tab, C-f and C-n move on, Shift-Tab, C-b and C-p back."
 
 (defun lispm-ui-modal-mouse-up-p (event)
   "Return non-nil when EVENT lets the first mouse button go."
-  (and (consp event) (eq (event-basic-type event) 'mouse-1)
-       (not (memq 'down (event-modifiers event)))))
+  (or (eq (car-safe event) 'lispm-ui-touch-double-tap)
+      (and (consp event) (eq (event-basic-type event) 'mouse-1)
+           (not (memq 'down (event-modifiers event))))))
 
 (defun lispm-ui-modal-over (event frame)
   "Return EVENT's position when it is over FRAME, else nil."

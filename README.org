@@ -60,7 +60,7 @@ application, checking its graphical and terminal views, and packaging it for dis
 | =lispm-llm-provider.el= | shared LLM backend config, async completion transport, and model setup form                                            |
 | =lispm-sdk.el=        | unified LispM application SDK entry point requiring =lispm-ui=, =lispm-prebuilt=, and =lispm-llm-provider=               |
 
-=lispm-ui.el= loads the UI and Kit parts; =lispm-prebuilt=, =lispm-llm-provider=, and =lispm-sdk= load when required.  This repository is the canonical source for =lispm-ui=, =lispm-kit=, =lispm-prebuilt=, and =lispm-sdk= (the standalone =lispm-kit= and =lispm-prebuilt= repositories are archived; Finder now lives in the desktop shell's built-in applications).
+All Emacs Lisp sources live under =src/= organized by layer (=core/=, =theme/=, =render/=, =layout/=, =widgets/=, =dialogs/=, =form/=, =scene/=, =kit/=, =sdk/=).  Adding =src/= to ~load-path~ and requiring =lispm-ui= (or =lispm-sdk=) automatically registers all =src/= subdirectories on ~load-path~.  =src/lispm-ui.el= loads the UI and Kit parts; =lispm-prebuilt=, =lispm-llm-provider=, and =lispm-sdk= load when required.  This repository is the canonical source for =lispm-ui=, =lispm-kit=, =lispm-prebuilt=, and =lispm-sdk= (the standalone =lispm-kit= and =lispm-prebuilt= repositories are archived; Finder now lives in the desktop shell's built-in applications).
 
 * Controls
 

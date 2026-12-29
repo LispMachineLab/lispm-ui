@@ -340,8 +340,8 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
           (with-temp-buffer
             (let ((code (call-process emacs-exe nil t nil
                                       "-Q" "--batch"
-                                      "-L" lispm-package-test--repo
-                                      "-l" "lispm-package"
+                                      "-L" (expand-file-name "src" lispm-package-test--repo)
+                                      "-l" "lispm-sdk"
                                       "-f" "lispm-package-batch-build"
                                       "--"
                                       "--manifest" manifest
@@ -355,8 +355,8 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
           (with-temp-buffer
             (let ((code (call-process emacs-exe nil t nil
                                       "-Q" "--batch"
-                                      "-L" lispm-package-test--repo
-                                      "-l" "lispm-package"
+                                      "-L" (expand-file-name "src" lispm-package-test--repo)
+                                      "-l" "lispm-sdk"
                                       "-f" "lispm-package-batch-build"
                                       "--"
                                       "--manifest" bad-manifest

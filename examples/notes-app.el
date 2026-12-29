@@ -11,7 +11,7 @@
 ;;
 ;; Run directly from the `lispm-ui' repository root:
 ;;
-;;   emacs -Q -L . -l examples/notes-app.el -f lispm-ui-example-notes
+;;   emacs -Q -L src -l examples/notes-app.el -f lispm-ui-example-notes
 
 ;;; Code:
 

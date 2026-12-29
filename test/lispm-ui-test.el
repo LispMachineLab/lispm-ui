@@ -59,7 +59,8 @@
 
 (defun lispm-ui-test--source-files ()
   "Return LispM UI's Lisp files."
-  (directory-files lispm-ui-test--directory t "\\`lispm-.*\\.el\\'"))
+  (directory-files-recursively (expand-file-name "src" lispm-ui-test--directory)
+                               "\\`lispm-.*\\.el\\'"))
 
 (ert-deftest lispm-ui-test-knows-no-desktop ()
   "LispM UI knows of no desktop: no file of it but its tests names the
@@ -99,9 +100,10 @@ every `lispm-ui-*' part."
                              (not (string-prefix-p "lispm-package" feature))
                              (format "%s requires %s" (file-name-nondirectory file) feature))))))))
   (let ((main (with-temp-buffer
-                (insert-file-contents (expand-file-name "lispm-ui.el" lispm-ui-test--directory))
+                (insert-file-contents (expand-file-name "src/lispm-ui.el" lispm-ui-test--directory))
                 (buffer-string))))
-    (dolist (file (directory-files lispm-ui-test--directory t "\\`lispm-ui-.*\\.el\\'"))
+    (dolist (file (directory-files-recursively (expand-file-name "src" lispm-ui-test--directory)
+                                               "\\`lispm-ui-.*\\.el\\'"))
       (let ((feature (file-name-base file)))
         (should (string-search (format "(require '%s)" feature) main))))))
 
@@ -116,7 +118,7 @@ would report an error where nothing is wrong."
                         (string-match-p regexp (expand-file-name "test" lispm-ui-test--directory)))
                       ignored))
     (should-not (seq-some (lambda (regexp)
-                            (string-match-p regexp (expand-file-name "lispm-ui.el" lispm-ui-test--directory)))
+                            (string-match-p regexp (expand-file-name "src/lispm-ui.el" lispm-ui-test--directory)))
                           ignored))))
 
 ;;;; lispm-ui-base
@@ -3058,10 +3060,10 @@ choices, completion; a file, `read-file-name', never in a dialog box."
       (should (equal (lispm-ui-choose '((small . "Small") (big . "Big")) 'small) '(big))))
     (cl-letf (((symbol-function 'read-file-name)
                (lambda (prompt directory &rest _) (push (list prompt directory use-dialog-box) asked)
-                 (expand-file-name "lispm-ui.el" lispm-ui-directory))))
+                 (expand-file-name "src/lispm-ui.el" lispm-ui-directory))))
       (setq asked nil)
       (should (equal (lispm-ui-choose-file :directory lispm-ui-directory)
-                     (expand-file-name "lispm-ui.el" lispm-ui-directory)))
+                     (expand-file-name "src/lispm-ui.el" lispm-ui-directory)))
       (should (equal asked `(("Choose a File: " ,lispm-ui-directory nil)))))))
 
 (ert-deftest lispm-ui-test-ask-drawn ()

@@ -39,7 +39,7 @@
 ;; Batch usage:
 ;;
 ;;   Emacs command:
-;;   `emacs' -Q --batch -L . -l lispm-package -f lispm-package-batch-build -- \
+;;   `emacs' -Q --batch -L src -l lispm-sdk -f lispm-package-batch-build -- \
 ;;     --manifest app.eld --runtime /Applications/Emacs.app --output dist/
 
 ;;; Code:
@@ -384,6 +384,7 @@ be confirmed to meet `lispm-package-minimum-emacs-version'."
      "                (funcall walk child))))))\n"
      "  (funcall walk app-dir)\n"
      "  (funcall walk deps-dir)\n"
+     "  (funcall walk ui-dir)\n"
      "  (setq load-path\n"
      "        (append extra\n"
      "                (seq-filter\n"
@@ -872,13 +873,21 @@ inside SOURCE."
 (defun lispm-package--copy-sdk (sdk-dir dest-dir)
   "Copy LispM UI sources, icons, and i18n catalogs from SDK-DIR into DEST-DIR."
   (make-directory dest-dir t)
-  (let ((el-files (directory-files sdk-dir t "\\`lispm-.*\\.el\\'")))
-    (unless el-files
+  (let* ((src-dir (expand-file-name "src" sdk-dir))
+         (has-src (and (file-directory-p src-dir)
+                       (directory-files-recursively src-dir "\\`lispm-.*\\.el\\'")))
+         (flat-el (unless has-src
+                    (directory-files sdk-dir t "\\`lispm-.*\\.el\\'"))))
+    (cond
+     (has-src
+      (copy-directory src-dir (expand-file-name "src" dest-dir) t t nil))
+     (flat-el
+      (dolist (file flat-el)
+        (copy-file file (expand-file-name (file-name-nondirectory file) dest-dir) t)))
+     (t
       (signal 'lispm-package-missing-asset-error
               (list (format "No lispm-*.el files found in SDK directory: %s"
-                            sdk-dir))))
-    (dolist (file el-files)
-      (copy-file file (expand-file-name (file-name-nondirectory file) dest-dir) t)))
+                            sdk-dir))))))
   (dolist (sub '("icons" "i18n"))
     (let ((src (expand-file-name sub sdk-dir)))
       (when (file-directory-p src)

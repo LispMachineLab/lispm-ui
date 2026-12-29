@@ -10,7 +10,7 @@
 ;;
 ;; Run directly from the `lispm-ui' repository root:
 ;;
-;;   emacs -Q -L . -l examples/hello-counter.el -f lispm-ui-example-counter
+;;   emacs -Q -L src -l examples/hello-counter.el -f lispm-ui-example-counter
 
 ;;; Code:
 

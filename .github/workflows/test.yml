@@ -35,9 +35,14 @@ jobs:
       - name: Byte-compile
         shell: bash
         run: |
-          emacs -Q --batch -L . --eval '(setq byte-compile-error-on-warn t)' \
-            -f batch-byte-compile ./*.el examples/*.el
-          rm -f ./*.elc examples/*.elc
+          load_flags=(-L src)
+          for d in src/*/; do load_flags+=(-L "${d%/}"); done
+          emacs -Q --batch "${load_flags[@]}" --eval '(setq byte-compile-error-on-warn t)' \
+            -f batch-byte-compile src/*.el src/*/*.el examples/*.el
+          rm -f src/*.elc src/*/*.elc examples/*.elc
       - name: Test
         shell: bash
-        run: emacs -Q --batch -L . -l test/lispm-ui-test-suite.el -f ert-run-tests-batch-and-exit
+        run: |
+          load_flags=(-L src)
+          for d in src/*/; do load_flags+=(-L "${d%/}"); done
+          emacs -Q --batch "${load_flags[@]}" -l test/lispm-ui-test-suite.el -f ert-run-tests-batch-and-exit

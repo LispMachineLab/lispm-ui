@@ -30,6 +30,16 @@
 
 ;;; Code:
 
+(eval-and-compile
+  (let* ((file (or load-file-name buffer-file-name
+                   (bound-and-true-p byte-compile-current-file)))
+         (src-dir (and file (file-name-directory file))))
+    (when src-dir
+      (add-to-list 'load-path src-dir)
+      (dolist (entry (directory-files src-dir t "\\`[^.]"))
+        (when (file-directory-p entry)
+          (add-to-list 'load-path entry))))))
+
 (require 'lispm-ui-form)
 
 (dolist (names '((lispm-form . lispm-ui-form)

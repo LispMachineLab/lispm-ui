@@ -392,9 +392,9 @@ non-nil, enter `recursive-edit' and return the selected action result."
                              (setq sel-idx (mod (1- sel-idx) n))
                              (lispm-ui-command-palette--render-list
                               buf list-beg input commands sel-idx exec)))))
-        (local-set-key (kbd "<escape>") (lambda () (interactive) (funcall close)))
-        (pop-to-buffer buf)
-        (lispm-ui-input-focus input)))
+        (local-set-key (kbd "<escape>") (lambda () (interactive) (funcall close)))))
+    (pop-to-buffer buf)
+    (lispm-ui-input-focus input)
     buf))
 
 (provide 'lispm-ui-overlay)

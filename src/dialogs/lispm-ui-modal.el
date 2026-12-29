@@ -78,6 +78,10 @@
     (cond ((windowp w) (window-frame w))
           ((framep w) w))))
 
+(defun lispm-ui-modal-reset-double-tap ()
+  "Invalidate any pending touch double-tap candidate."
+  (setq lispm-ui-modal--last-tap nil))
+
 (defun lispm-ui-modal--clear-touch-screen-tool ()
   "Clear modal and Emacs touch-screen tracking state after a touch ends."
   (setq lispm-ui-modal--active-touch nil
@@ -137,16 +141,20 @@
 (defun lispm-ui-modal--normalize-touch-event (event)
   "Translate a raw `touchscreen-*' EVENT into the corresponding mouse event.
 Return a synthetic `down-mouse-1', `mouse-movement', `mouse-1',
-`lispm-ui-touch-double-tap', or `C-g' event for the tracked touchpoint,
-nil for ignored secondary touchpoints, or EVENT unchanged otherwise."
+`lispm-ui-touch-double-tap', or `lispm-ui-touch-cancel' event for the
+tracked touchpoint, nil for ignored secondary touchpoints, or EVENT
+unchanged otherwise."
   (pcase (car-safe event)
     ('touchscreen-begin
      (pcase-let ((`(,id . ,posn) (cadr event))
                  (active (lispm-ui-modal--tracked-touch-id)))
-       (when (eql id active)
+       (cond
+        ((eql id active)
+         (push event unread-command-events)
          (lispm-ui-modal--clear-touch-screen-tool)
-         (setq active nil))
-       (when (null active)
+         (setq lispm-ui-modal--last-tap nil)
+         'lispm-ui-touch-cancel)
+        ((null active)
          (let* ((now (lispm-ui-modal--posn-time posn))
                 (first-posn (lispm-ui-modal--double-tap-p posn now))
                 (xy (posn-x-y posn)))
@@ -156,7 +164,7 @@ nil for ignored secondary touchpoints, or EVENT unchanged otherwise."
                  (and (consp xy) (list (posn-window posn) (car xy) (cdr xy)))
                  lispm-ui-modal--active-touch-double first-posn
                  lispm-ui-modal--last-tap (if first-posn nil lispm-ui-modal--last-tap))
-           (list 'down-mouse-1 posn)))))
+           (list 'down-mouse-1 posn))))))
     ('touchscreen-update
      (let ((active (lispm-ui-modal--tracked-touch-id))
            (points (cadr event)))
@@ -173,7 +181,7 @@ nil for ignored secondary touchpoints, or EVENT unchanged otherwise."
                        (eq upd-frame lispm-ui-modal--active-touch-frame))
                (lispm-ui-modal--clear-touch-screen-tool)
                (setq lispm-ui-modal--last-tap nil)
-               ?\C-g))))))
+               'lispm-ui-touch-cancel))))))
     ('touchscreen-end
      (pcase-let ((`(,id . ,posn) (cadr event))
                  (canceled (caddr event))
@@ -190,7 +198,7 @@ nil for ignored secondary touchpoints, or EVENT unchanged otherwise."
                          (posn-window posn) (posn-point posn)
                          (car xy) (cdr xy) posn)))
            (cond
-            (canceled ?\C-g)
+            (canceled 'lispm-ui-touch-cancel)
             ((and first-posn stationary)
              (list 'lispm-ui-touch-double-tap first-posn posn))
             (t (list 'mouse-1 posn)))))))
@@ -398,7 +406,8 @@ whether a pointer event is over the target.
 Return `(NEW-IN ACTION)' where ACTION is `continue', `choose', `cancel',
 or `(redraw . NEW-IN)'."
   (cond
-   ((lispm-ui-modal-cancel-p event)
+   ((or (lispm-ui-modal-cancel-p event)
+        (eq event 'lispm-ui-touch-cancel))
     (list in 'cancel))
    ((lispm-ui-modal-mouse-up-p event)
     (list in (if (funcall over-p event) 'choose 'cancel)))
@@ -432,7 +441,8 @@ up."
                      (setq in next-in)
                      (pcase action
                        ('cancel
-                        (when (lispm-ui-modal-mouse-up-p ev)
+                        (when (or (lispm-ui-modal-mouse-up-p ev)
+                                  (eq ev 'lispm-ui-touch-cancel))
                           (setq lispm-ui-modal--hold-consumed-release t))
                         (throw 'done nil))
                        ('choose

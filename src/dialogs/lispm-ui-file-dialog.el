@@ -147,6 +147,7 @@ scrolled into view."
 
 (defun lispm-ui-file-dialog--scroll-to (dialog top)
   "Show DIALOG's list from row TOP, kept within its items."
+  (lispm-ui-modal-reset-double-tap)
   (setf (lispm-ui-file-dialog--dialog-top dialog)
         (max 0 (min top (- (length (lispm-ui-file-dialog--dialog-items dialog))
                            lispm-ui-file-dialog-rows)))))
@@ -155,6 +156,7 @@ scrolled into view."
   "Sort DIALOG's items as it says, the item selected staying selected:
 by name, A first whatever its case, the numbers in names counted, or
 by date, the latest first; DESCENDING the other way."
+  (lispm-ui-modal-reset-double-tap)
   (let* ((selected (lispm-ui-file-dialog--item dialog))
          (items (sort (copy-sequence (lispm-ui-file-dialog--dialog-items dialog))
                       (if (eq (lispm-ui-file-dialog--dialog-sort dialog) 'date)

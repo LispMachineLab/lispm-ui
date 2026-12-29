@@ -87,6 +87,31 @@
         (push (car-safe (lispm-ui-modal-read-event)) seen)))
     (should (equal (nreverse seen) '(down-mouse-1 mouse-1)))))
 
+(ert-deftest lispm-ui-modal-touch-reused-id-cancels-pending-hold ()
+  "Reused touchpoint ID cancels the pending hold and replays the new begin."
+  (let* ((win (selected-window))
+         (pos (lispm-ui-android-test--posn win 5))
+         (events (list (list 'touchscreen-begin (cons 7 pos))))
+         (touch-screen-current-tool (list 7 win '(10 . 10) 'mouse-drag pos))
+         (unread-command-events nil))
+    (cl-letf (((symbol-function 'read-event)
+               (lambda (&rest _) (pop events))))
+      (should-not (lispm-ui-modal-hold
+                   (lambda (_ev) t)
+                   (lambda (_in) nil))))
+    (should (null touch-screen-current-tool))
+    (should (equal (car-safe (car unread-command-events)) 'touchscreen-begin))))
+
+(ert-deftest lispm-ui-modal-canceled-touch-is-not-dialog-cancel ()
+  "Canceled touch yields `lispm-ui-touch-cancel', not `lispm-ui-modal-cancel-p'."
+  (let* ((win (selected-window))
+         (pos (lispm-ui-android-test--posn win 5))
+         (lispm-ui-modal--active-touch 7)
+         (ev (lispm-ui-modal--normalize-touch-event
+              (list 'touchscreen-end (cons 7 pos) t))))
+    (should (eq ev 'lispm-ui-touch-cancel))
+    (should-not (lispm-ui-modal-cancel-p ev))))
+
 (ert-deftest lispm-ui-modal-touch-recovers-when-active-contact-vanishes ()
   "Missing active ID in `touchscreen-update' cancels pending hold and clears state."
   (let* ((win (selected-window))

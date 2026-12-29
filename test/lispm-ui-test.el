@@ -59,7 +59,9 @@
 
 (defun lispm-ui-test--source-files ()
   "Return LispM UI's Lisp files."
-  (directory-files lispm-ui-test--directory t "\\`lispm-.*\\.el\\'"))
+  (append (directory-files lispm-ui-test--directory t "\\`lispm-.*\\.el\\'")
+          (directory-files-recursively (expand-file-name "src" lispm-ui-test--directory)
+                                       "\\`lispm-.*\\.el\\'")))
 
 (ert-deftest lispm-ui-test-knows-no-desktop ()
   "LispM UI knows of no desktop: no file of it but its tests names the
@@ -101,7 +103,8 @@ every `lispm-ui-*' part."
   (let ((main (with-temp-buffer
                 (insert-file-contents (expand-file-name "lispm-ui.el" lispm-ui-test--directory))
                 (buffer-string))))
-    (dolist (file (directory-files lispm-ui-test--directory t "\\`lispm-ui-.*\\.el\\'"))
+    (dolist (file (directory-files-recursively (expand-file-name "src" lispm-ui-test--directory)
+                                               "\\`lispm-ui-.*\\.el\\'"))
       (let ((feature (file-name-base file)))
         (should (string-search (format "(require '%s)" feature) main))))))
 
@@ -4636,6 +4639,62 @@ selected so Return chooses that folder itself, and Shortcuts offers Go to Folder
                 w32-apps-modifier w32-pass-apps-to-system)
         '(nil t nil t super nil)
       (should (lispm-ui-menu--super-key-p)))))
+
+(ert-deftest lispm-ui-test-src-layout-autoloads-and-kit-isolation ()
+  "Root `lispm-ui.el' preserves `package-vc' autoloads, quickstart, and Kit isolation."
+  (let* ((emacs-exe (expand-file-name invocation-name invocation-directory))
+         (src-dir (expand-file-name "src" lispm-ui-test--directory))
+         (kit-dir (expand-file-name "kit" src-dir))
+         (tmp (make-temp-file "lispm-ui-autoloads-" t)))
+    (unwind-protect
+        (progn
+          ;; 0. `src/' has no loose top-level `.el' files so Emacs 31 `package-vc'
+          ;;    selects the repository root (`lispm-ui.el').
+          (should-not (directory-files src-dir nil "\\.el\\'"))
+          ;; 1. Legacy `-L .' consumer loading `lispm-ui' resolves all `src/*' layers.
+          (with-temp-buffer
+            (let ((code (call-process
+                         emacs-exe nil t nil
+                         "-Q" "--batch" "-L" lispm-ui-test--directory "-l" "lispm-ui"
+                         "--eval" "(princ (list (featurep (quote lispm-ui)) (featurep (quote lispm-ui-form)) lispm-ui-directory))")))
+              (should (eql code 0))
+              (should (string-match-p "(t t " (buffer-string)))))
+          ;; 2. Kit-only consumer loading `src/kit/lispm-kit.el' can expand `lispm-kit-define-app'.
+          (with-temp-buffer
+            (let ((code (call-process
+                         emacs-exe nil t nil
+                         "-Q" "--batch" "-L" kit-dir "-l" "lispm-kit"
+                         "--eval"
+                         "(progn (lispm-kit-define-app lispm-kit-smoke :title \"Smoke\" :routes (list (list (quote home) :label \"Home\" :render (lambda (&rest _) \"ok\")))) (princ \"KIT_OK\"))")))
+              (should (eql code 0))
+              (should (string-match-p "KIT_OK" (buffer-string)))))
+          ;; 3. `loaddefs-generate' at repo root (including `package-quickstart'
+          ;;    where `load-file-name' is bound while loading from another directory)
+          ;;    exposes all nested public autoloads and verifies each resolves cleanly.
+          (let* ((pkg-root (expand-file-name "pkg" tmp))
+                 (pkg-autoloads (expand-file-name "lispm-ui-autoloads.el" pkg-root))
+                 (qs-file (expand-file-name "package-quickstart.el" tmp)))
+            (make-directory pkg-root t)
+            (copy-file (expand-file-name "lispm-ui.el" lispm-ui-test--directory)
+                       (expand-file-name "lispm-ui.el" pkg-root) t)
+            (copy-directory src-dir (expand-file-name "src" pkg-root) t t nil)
+            (require 'loaddefs-gen)
+            (loaddefs-generate pkg-root pkg-autoloads)
+            (with-temp-file qs-file
+              (insert ";;; package-quickstart.el -*- lexical-binding: t; -*-\n")
+              (insert (format "(let ((load-file-name %S))\n" pkg-autoloads))
+              (insert-file-contents pkg-autoloads)
+              (goto-char (point-max))
+              (insert "\n)\n"))
+            (with-temp-buffer
+              (let ((code (call-process
+                           emacs-exe nil t nil
+                           "-Q" "--batch" "-L" pkg-root "-l" qs-file
+                           "--eval"
+                           "(progn (require (quote cl-lib)) (let ((syms (quote (lispm-ui-form-define-type lispm-ui-form-set-candidates lispm-ui-resource lispm-kit-app-register lispm-kit-define-app lispm-kit-app-launch lispm-package-build-macos lispm-package-batch-build lispm-llm-provider-configure lispm-ui-insert-input lispm-ui-insert-combobox lispm-ui-insert-tags)))) (unless (cl-every (lambda (s) (eq (car-safe (symbol-function s)) (quote autoload))) syms) (error \"Missing generated autoloads\")) (autoload-do-load (symbol-function (quote lispm-ui-form-define-type))) (autoload-do-load (symbol-function (quote lispm-package-build-macos))) (require (quote lispm-prebuilt)) (require (quote lispm-ui)) (require (quote lispm-sdk)) (when (cl-every (lambda (s) (and (fboundp s) (not (eq (car-safe (symbol-function s)) (quote autoload))))) syms) (princ \"AUTOLOADS_OK\"))))")))
+                (should (eql code 0))
+                (should (string-match-p "AUTOLOADS_OK" (buffer-string)))))))
+      (delete-directory tmp t))))
 
 (provide 'lispm-ui-test)
 ;;; lispm-ui-test.el ends here

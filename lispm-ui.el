@@ -142,6 +142,43 @@
 
 ;;; Code:
 
+;;;###autoload
+(let* ((file (or load-file-name buffer-file-name))
+       (dir (and file (file-name-directory file)))
+       (src-dir (and dir
+                     (let ((sub (expand-file-name "src" dir)))
+                       (if (file-directory-p sub) sub dir)))))
+  (when src-dir
+    (dolist (entry (directory-files src-dir t "\\`[^.]"))
+      (when (file-directory-p entry)
+        (add-to-list 'load-path entry)))))
+
+(eval-when-compile
+  (let* ((bc (bound-and-true-p byte-compile-current-file))
+         (file (or (and (stringp bc)
+                        (string= (file-name-nondirectory bc) "lispm-ui.el")
+                        bc)
+                   load-file-name buffer-file-name))
+         (dir (and file (file-name-directory file)))
+         (src-dir (and dir (expand-file-name "src" dir))))
+    (when (and src-dir (file-directory-p src-dir))
+      (dolist (entry (directory-files src-dir t "\\`[^.]"))
+        (when (file-directory-p entry)
+          (add-to-list 'load-path entry))))))
+
+;;;###autoload (autoload 'lispm-ui-form-define-type "lispm-ui-form-ext")
+;;;###autoload (autoload 'lispm-ui-form-set-candidates "lispm-ui-form-ext")
+;;;###autoload (autoload 'lispm-ui-resource "lispm-ui-frp-async")
+;;;###autoload (autoload 'lispm-kit-app-register "lispm-kit-app")
+;;;###autoload (autoload 'lispm-kit-define-app "lispm-kit-app" nil nil 'macro)
+;;;###autoload (autoload 'lispm-kit-app-launch "lispm-kit-app")
+;;;###autoload (autoload 'lispm-package-build-macos "lispm-package")
+;;;###autoload (autoload 'lispm-package-batch-build "lispm-package")
+;;;###autoload (autoload 'lispm-llm-provider-configure "lispm-llm-provider" nil t)
+;;;###autoload (autoload 'lispm-ui-insert-input "lispm-ui-input")
+;;;###autoload (autoload 'lispm-ui-insert-combobox "lispm-ui-input")
+;;;###autoload (autoload 'lispm-ui-insert-tags "lispm-ui-input")
+
 (require 'lispm-kit)
 (require 'lispm-ui-base)
 (require 'lispm-ui-frp)

@@ -38,10 +38,25 @@
 
 (define-error 'lispm-ui-error "LispM UI error")
 
+(defun lispm-ui--resolve-directory (file)
+  "Return the LispM UI root directory above FILE."
+  (let* ((start (and file (file-name-directory file)))
+         (dir start)
+         (found nil))
+    (dotimes (_ 4)
+      (when (and (not found) dir)
+        (if (or (file-exists-p (expand-file-name "lispm-ui.el" dir))
+                (file-directory-p (expand-file-name "i18n" dir))
+                (file-directory-p (expand-file-name "icons" dir)))
+            (setq found dir)
+          (let ((parent (file-name-directory (directory-file-name dir))))
+            (setq dir (unless (equal parent dir) parent))))))
+    (or found start)))
+
 (defconst lispm-ui-directory
-  (file-name-directory (or load-file-name buffer-file-name))
-  "LispM UI's directory, which holds its Lisp, its catalogs, i18n/, and its
-pictures, icons/.")
+  (lispm-ui--resolve-directory (or load-file-name buffer-file-name))
+  "LispM UI's directory, which holds its Lisp under src/, its catalogs,
+i18n/, and its pictures, icons/.")
 
 (defun lispm-ui-tty-p (&optional frame)
   "Return non-nil when FRAME, by default the selected one, draws in text.

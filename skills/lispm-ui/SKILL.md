@@ -129,7 +129,7 @@ consumer with both the released SDK and the proposed revision.
 
 ## Package or list an app when requested
 
-- **macOS.** Read `PACKAGING.org` and `lispm-package.el` in the target SDK.
+- **macOS.** Read `PACKAGING.org` and `src/sdk/lispm-package.el` in the target SDK.
   Paths in the manifest are relative to that file. Separate `:entry-file`,
   `:files`, `:dependencies` and `:resources`. The builder probes the supplied
   Emacs runtime. Check its origin first and build in a fresh staging directory.

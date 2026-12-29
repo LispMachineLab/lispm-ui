@@ -60,7 +60,7 @@ application, checking its graphical and terminal views, and packaging it for dis
 | =lispm-llm-provider.el= | shared LLM backend config, async completion transport, and model setup form                                            |
 | =lispm-sdk.el=        | unified LispM application SDK entry point requiring =lispm-ui=, =lispm-prebuilt=, and =lispm-llm-provider=               |
 
-=lispm-ui.el= loads the UI and Kit parts; =lispm-prebuilt=, =lispm-llm-provider=, and =lispm-sdk= load when required.  This repository is the canonical source for =lispm-ui=, =lispm-kit=, =lispm-prebuilt=, and =lispm-sdk= (the standalone =lispm-kit= and =lispm-prebuilt= repositories are archived; Finder now lives in the desktop shell's built-in applications).
+The root =lispm-ui.el= is the package entry point; all implementation modules live under =src/= organized by layer (=core/=, =theme/=, =render/=, =layout/=, =widgets/=, =dialogs/=, =form/=, =scene/=, =kit/=, =sdk/=).  Package activation (or loading =lispm-ui.el=) automatically registers =src/= and all its subdirectories on ~load-path~.  =lispm-ui.el= loads the UI and Kit parts; =lispm-prebuilt=, =lispm-llm-provider=, and =lispm-sdk= load when required.  This repository is the canonical source for =lispm-ui=, =lispm-kit=, =lispm-prebuilt=, and =lispm-sdk= (the standalone =lispm-kit= and =lispm-prebuilt= repositories are archived; Finder now lives in the desktop shell's built-in applications).
 
 * Controls
 
@@ -221,7 +221,8 @@ Elsewhere, from git:
 #+end_src
 
 An application names it in its =Package-Requires=, as ~(lispm-ui "0.14.0")~, and requires the part
-it uses (~lispm-ui~, ~lispm-kit~, ~lispm-prebuilt~, or ~lispm-sdk~).
+it uses (~lispm-ui~, ~lispm-kit~, ~lispm-prebuilt~, or ~lispm-sdk~).  Package activation registers
+=src/= and all its subdirectories on ~load-path~.
 
 * Design System 2.0, Form 2.0 & App Kit (~lispm-kit-define-app~)
 

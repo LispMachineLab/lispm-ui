@@ -48,7 +48,7 @@ Run the batch packaging command with a compatible GNU Emacs 30.1+ =Emacs.app=
 runtime:
 
 #+begin_src sh
-emacs -Q --batch -L . -l lispm-package -f lispm-package-batch-build -- \
+emacs -Q --batch -L . -l lispm-ui -l lispm-package -f lispm-package-batch-build -- \
   --manifest app.eld \
   --runtime /Applications/Emacs.app \
   --output dist/
@@ -58,7 +58,7 @@ You can also pass fields directly on the command line (or override manifest
 fields):
 
 #+begin_src sh
-emacs -Q --batch -L . -l lispm-package -f lispm-package-batch-build -- \
+emacs -Q --batch -L . -l lispm-ui -l lispm-package -f lispm-package-batch-build -- \
   --name "Hello Counter" \
   --bundle-id org.lispmachinelab.hello-counter \
   --version 0.1.0 \

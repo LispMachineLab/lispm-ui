@@ -341,6 +341,7 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
             (let ((code (call-process emacs-exe nil t nil
                                       "-Q" "--batch"
                                       "-L" lispm-package-test--repo
+                                      "-l" "lispm-ui"
                                       "-l" "lispm-package"
                                       "-f" "lispm-package-batch-build"
                                       "--"
@@ -356,6 +357,7 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
             (let ((code (call-process emacs-exe nil t nil
                                       "-Q" "--batch"
                                       "-L" lispm-package-test--repo
+                                      "-l" "lispm-ui"
                                       "-l" "lispm-package"
                                       "-f" "lispm-package-batch-build"
                                       "--"
@@ -1602,6 +1604,55 @@ Uses HOME-DIR and STATE-DIR for environment isolation and returns
         (kill-buffer (lispm-kit-app-instance-buffer app-def)))
       (remhash 'lispm-pkg-cdx-str lispm-kit-app--registry)
       (remhash 'lispm-pkg-cdx-def lispm-kit-app--registry)
+      (delete-directory tmp t))))
+
+(ert-deftest lispm-package-copy-sdk-filters-elc-materializes-symlinks-and-excludes-output ()
+  "`lispm-package--copy-sdk' skips `.elc' and hidden entries, dereferences external symlinks, and excludes nested output."
+  (let* ((tmp (make-temp-file "lispm-pkg-sdk-" t))
+         (ext (expand-file-name "ext" tmp))
+         (sdk (expand-file-name "sdk" tmp))
+         (src (expand-file-name "src" sdk))
+         (core (expand-file-name "core" src))
+         (nested-out (expand-file-name "dist" src))
+         (dest (expand-file-name "staged" tmp))
+         (symlink-ok nil))
+    (unwind-protect
+        (progn
+          (make-directory ext t)
+          (make-directory core t)
+          (make-directory nested-out t)
+          (with-temp-file (expand-file-name "lispm-ui.el" sdk)
+            (insert "(provide 'lispm-ui)\n"))
+          (with-temp-file (expand-file-name "lispm-ui-base.elc" core)
+            (insert ";ELC\n"))
+          (with-temp-file (expand-file-name "external-base.el" ext)
+            (insert "(provide 'lispm-ui-base)\n"))
+          (setq symlink-ok
+                (ignore-errors
+                  (make-symbolic-link (expand-file-name "external-base.el" ext)
+                                      (expand-file-name "lispm-ui-base.el" core))
+                  ;; Hidden Emacs lockfile symlink and excluded `.elc' dangling link must be skipped.
+                  (make-symbolic-link "user@host.1234"
+                                      (expand-file-name ".#lispm-ui-base.el" core))
+                  (make-symbolic-link "/nonexistent/stale.elc"
+                                      (expand-file-name "stale.elc" core))
+                  t))
+          (unless symlink-ok
+            (copy-file (expand-file-name "external-base.el" ext)
+                       (expand-file-name "lispm-ui-base.el" core) t))
+          (with-temp-file (expand-file-name "lispm-stale.el" nested-out)
+            (insert "(provide 'lispm-stale)\n"))
+          (lispm-package--copy-sdk sdk dest nested-out nil nil)
+          (should (file-exists-p (expand-file-name "lispm-ui.el" dest)))
+          (should-not (file-exists-p (expand-file-name "src/core/lispm-ui-base.elc" dest)))
+          (should-not (file-exists-p (expand-file-name "src/core/.#lispm-ui-base.el" dest)))
+          (should-not (file-exists-p (expand-file-name "src/dist" dest)))
+          (let ((staged-base (expand-file-name "src/core/lispm-ui-base.el" dest)))
+            (should (file-exists-p staged-base))
+            (when symlink-ok
+              (should-not (file-symlink-p staged-base))
+              (delete-directory ext t)
+              (should (file-readable-p staged-base)))))
       (delete-directory tmp t))))
 
 (provide 'lispm-package-test)

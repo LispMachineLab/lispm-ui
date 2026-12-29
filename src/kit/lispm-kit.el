@@ -47,6 +47,23 @@
 
 ;;; Code:
 
+(eval-and-compile
+  (let* ((bc (bound-and-true-p byte-compile-current-file))
+         (file (or (and (stringp bc)
+                        (string= (file-name-nondirectory bc) "lispm-kit.el")
+                        bc)
+                   load-file-name buffer-file-name))
+         (layer-dir (and file (file-name-directory file)))
+         (src-dir (and layer-dir (file-name-directory (directory-file-name layer-dir))))
+         (root-dir (and src-dir (file-name-directory (directory-file-name src-dir)))))
+    (when (and root-dir
+               (file-exists-p (expand-file-name "lispm-ui.el" root-dir))
+               (string= (file-name-nondirectory (directory-file-name src-dir)) "src"))
+      (add-to-list 'load-path root-dir)
+      (dolist (entry (directory-files src-dir t "\\`[^.]"))
+        (when (file-directory-p entry)
+          (add-to-list 'load-path entry))))))
+
 (require 'lispm-kit-commands)
 (require 'lispm-kit-i18n)
 

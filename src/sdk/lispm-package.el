@@ -918,18 +918,19 @@ are materialized so the staged bundle stays relocatable."
          (src-dir (expand-file-name "src" sdk-dir))
          (seen-files (make-hash-table :test #'equal))
          (copied 0))
-    (if (file-directory-p src-dir)
-        (let ((excludes (lispm-package--exclude-dirs-for-source
-                         src-dir output-dir stage-root final-app ci)))
-          (setq copied
-                (lispm-package--copy-sdk-sources
-                 src-dir (expand-file-name "src" dest-dir)
-                 nil excludes seen-files dest-dir ci)))
-      (dolist (file (directory-files sdk-dir t "\\`lispm-.*\\.el\\'"))
-        (let ((dest (expand-file-name (file-name-nondirectory file) dest-dir)))
-          (lispm-package--copy-entry
-           file dest nil seen-files dest-dir ci "SDK source")
-          (setq copied (1+ copied)))))
+    (dolist (file (directory-files sdk-dir t "\\`lispm-.*\\.el\\'"))
+      (let ((dest (expand-file-name (file-name-nondirectory file) dest-dir)))
+        (lispm-package--copy-entry
+         file dest nil seen-files dest-dir ci "SDK source")
+        (setq copied (1+ copied))))
+    (when (file-directory-p src-dir)
+      (let ((excludes (lispm-package--exclude-dirs-for-source
+                       src-dir output-dir stage-root final-app ci)))
+        (setq copied
+              (+ copied
+                 (lispm-package--copy-sdk-sources
+                  src-dir (expand-file-name "src" dest-dir)
+                  nil excludes seen-files dest-dir ci)))))
     (when (zerop copied)
       (signal 'lispm-package-missing-asset-error
               (list (format "No lispm-*.el files found in SDK directory: %s"

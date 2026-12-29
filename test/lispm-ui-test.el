@@ -59,8 +59,9 @@
 
 (defun lispm-ui-test--source-files ()
   "Return LispM UI's Lisp files."
-  (directory-files-recursively (expand-file-name "src" lispm-ui-test--directory)
-                               "\\`lispm-.*\\.el\\'"))
+  (append (directory-files lispm-ui-test--directory t "\\`lispm-.*\\.el\\'")
+          (directory-files-recursively (expand-file-name "src" lispm-ui-test--directory)
+                                       "\\`lispm-.*\\.el\\'")))
 
 (ert-deftest lispm-ui-test-knows-no-desktop ()
   "LispM UI knows of no desktop: no file of it but its tests names the
@@ -100,7 +101,7 @@ every `lispm-ui-*' part."
                              (not (string-prefix-p "lispm-package" feature))
                              (format "%s requires %s" (file-name-nondirectory file) feature))))))))
   (let ((main (with-temp-buffer
-                (insert-file-contents (expand-file-name "src/lispm-ui.el" lispm-ui-test--directory))
+                (insert-file-contents (expand-file-name "lispm-ui.el" lispm-ui-test--directory))
                 (buffer-string))))
     (dolist (file (directory-files-recursively (expand-file-name "src" lispm-ui-test--directory)
                                                "\\`lispm-ui-.*\\.el\\'"))
@@ -118,7 +119,7 @@ would report an error where nothing is wrong."
                         (string-match-p regexp (expand-file-name "test" lispm-ui-test--directory)))
                       ignored))
     (should-not (seq-some (lambda (regexp)
-                            (string-match-p regexp (expand-file-name "src/lispm-ui.el" lispm-ui-test--directory)))
+                            (string-match-p regexp (expand-file-name "lispm-ui.el" lispm-ui-test--directory)))
                           ignored))))
 
 ;;;; lispm-ui-base
@@ -3060,10 +3061,10 @@ choices, completion; a file, `read-file-name', never in a dialog box."
       (should (equal (lispm-ui-choose '((small . "Small") (big . "Big")) 'small) '(big))))
     (cl-letf (((symbol-function 'read-file-name)
                (lambda (prompt directory &rest _) (push (list prompt directory use-dialog-box) asked)
-                 (expand-file-name "src/lispm-ui.el" lispm-ui-directory))))
+                 (expand-file-name "lispm-ui.el" lispm-ui-directory))))
       (setq asked nil)
       (should (equal (lispm-ui-choose-file :directory lispm-ui-directory)
-                     (expand-file-name "src/lispm-ui.el" lispm-ui-directory)))
+                     (expand-file-name "lispm-ui.el" lispm-ui-directory)))
       (should (equal asked `(("Choose a File: " ,lispm-ui-directory nil)))))))
 
 (ert-deftest lispm-ui-test-ask-drawn ()
@@ -4640,13 +4641,21 @@ selected so Return chooses that folder itself, and Shortcuts offers Go to Folder
       (should (lispm-ui-menu--super-key-p)))))
 
 (ert-deftest lispm-ui-test-src-layout-autoloads-and-kit-isolation ()
-  "Single `-L src' loads Kit autoloads and `loaddefs-generate' exposes nested features."
+  "Root `lispm-ui.el' preserves `package-vc' autoloads and `-L src -l lispm-kit' works."
   (let* ((emacs-exe (expand-file-name invocation-name invocation-directory))
          (src-dir (expand-file-name "src" lispm-ui-test--directory))
          (tmp (make-temp-file "lispm-ui-autoloads-" t)))
     (unwind-protect
         (progn
-          ;; 1. Kit-only consumer with only `-L src' can expand `lispm-kit-define-app'.
+          ;; 1. Legacy `-L .' consumer loading `lispm-ui' resolves all `src/*' layers.
+          (with-temp-buffer
+            (let ((code (call-process
+                         emacs-exe nil t nil
+                         "-Q" "--batch" "-L" lispm-ui-test--directory "-l" "lispm-ui"
+                         "--eval" "(princ (list (featurep (quote lispm-ui)) (featurep (quote lispm-ui-form)) lispm-ui-directory))")))
+              (should (eql code 0))
+              (should (string-match-p "(t t " (buffer-string)))))
+          ;; 2. Kit-only consumer with only `-L src' can expand `lispm-kit-define-app'.
           (with-temp-buffer
             (let ((code (call-process
                          emacs-exe nil t nil
@@ -4655,21 +4664,24 @@ selected so Return chooses that folder itself, and Shortcuts offers Go to Folder
                          "(progn (lispm-kit-define-app lispm-kit-smoke :title \"Smoke\" :routes (list (list (quote home) :label \"Home\" :render (lambda (&rest _) \"ok\")))) (princ \"KIT_OK\"))")))
               (should (eql code 0))
               (should (string-match-p "KIT_OK" (buffer-string)))))
-          ;; 2. `loaddefs-generate' inside a package `src/' directory generates
-          ;;    working load-path registration and nested public autoloads.
-          (let* ((pkg-src (expand-file-name "src" tmp))
-                 (pkg-autoloads (expand-file-name "lispm-ui-autoloads.el" pkg-src)))
-            (copy-directory src-dir pkg-src t t nil)
+          ;; 3. `loaddefs-generate' at repo root (as in existing Emacs 30.1 `package-vc'
+          ;;    upgrades without `:lisp-dir') generates working load-path & nested autoloads.
+          (let* ((pkg-root (expand-file-name "pkg" tmp))
+                 (pkg-autoloads (expand-file-name "lispm-ui-autoloads.el" pkg-root)))
+            (make-directory pkg-root t)
+            (copy-file (expand-file-name "lispm-ui.el" lispm-ui-test--directory)
+                       (expand-file-name "lispm-ui.el" pkg-root) t)
+            (copy-directory src-dir (expand-file-name "src" pkg-root) t t nil)
             (require 'loaddefs-gen)
-            (loaddefs-generate pkg-src pkg-autoloads)
+            (loaddefs-generate pkg-root pkg-autoloads)
             (with-temp-buffer
               (let ((code (call-process
                            emacs-exe nil t nil
-                           "-Q" "--batch" "-L" pkg-src "-l" pkg-autoloads
+                           "-Q" "--batch" "-L" pkg-root "-l" pkg-autoloads
                            "--eval"
-                           "(progn (require (quote lispm-prebuilt)) (princ (list (fboundp (quote lispm-llm-provider-configure)) (fboundp (quote lispm-kit-define-app)) (fboundp (quote lispm-package-build-macos)) (featurep (quote lispm-prebuilt)))))")))
+                           "(progn (require (quote lispm-prebuilt)) (require (quote lispm-ui-form)) (princ (list (fboundp (quote lispm-llm-provider-configure)) (fboundp (quote lispm-kit-define-app)) (fboundp (quote lispm-package-build-macos)) (featurep (quote lispm-prebuilt)) (featurep (quote lispm-ui-form)))))")))
                 (should (eql code 0))
-                (should (string-match-p "(t t t t)" (buffer-string)))))))
+                (should (string-match-p "(t t t t t)" (buffer-string)))))))
       (delete-directory tmp t))))
 
 (provide 'lispm-ui-test)

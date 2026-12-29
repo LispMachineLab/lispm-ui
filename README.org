@@ -60,7 +60,7 @@ application, checking its graphical and terminal views, and packaging it for dis
 | =lispm-llm-provider.el= | shared LLM backend config, async completion transport, and model setup form                                            |
 | =lispm-sdk.el=        | unified LispM application SDK entry point requiring =lispm-ui=, =lispm-prebuilt=, and =lispm-llm-provider=               |
 
-All Emacs Lisp sources live under =src/= organized by layer (=core/=, =theme/=, =render/=, =layout/=, =widgets/=, =dialogs/=, =form/=, =scene/=, =kit/=, =sdk/=).  Adding =src/= to ~load-path~ and requiring =lispm-ui= (or =lispm-sdk=) automatically registers all =src/= subdirectories on ~load-path~.  =src/lispm-ui.el= loads the UI and Kit parts; =lispm-prebuilt=, =lispm-llm-provider=, and =lispm-sdk= load when required.  This repository is the canonical source for =lispm-ui=, =lispm-kit=, =lispm-prebuilt=, and =lispm-sdk= (the standalone =lispm-kit= and =lispm-prebuilt= repositories are archived; Finder now lives in the desktop shell's built-in applications).
+The root =lispm-ui.el= is the package entry point; all implementation modules live under =src/= organized by layer (=core/=, =theme/=, =render/=, =layout/=, =widgets/=, =dialogs/=, =form/=, =scene/=, =kit/=, =sdk/=).  Package activation (or loading =lispm-ui.el=) automatically registers =src/= and all its subdirectories on ~load-path~.  =lispm-ui.el= loads the UI and Kit parts; =lispm-prebuilt=, =lispm-llm-provider=, and =lispm-sdk= load when required.  This repository is the canonical source for =lispm-ui=, =lispm-kit=, =lispm-prebuilt=, and =lispm-sdk= (the standalone =lispm-kit= and =lispm-prebuilt= repositories are archived; Finder now lives in the desktop shell's built-in applications).
 
 * Controls
 
@@ -217,16 +217,12 @@ LispM installs it, and its App Store installs it before the applications that ne
 Elsewhere, from git:
 
 #+begin_src emacs-lisp
-(package-vc-install '(lispm-ui :url "https://github.com/LispMachineLab/lispm-ui" :lisp-dir "src"))
+(package-vc-install "https://github.com/LispMachineLab/lispm-ui")
 #+end_src
-
-Upgrading an older flat =package-vc= installation that lacks ~:lisp-dir "src"~ requires reinstalling with ~:lisp-dir "src"~.
 
 An application names it in its =Package-Requires=, as ~(lispm-ui "0.14.0")~, and requires the part
 it uses (~lispm-ui~, ~lispm-kit~, ~lispm-prebuilt~, or ~lispm-sdk~).  Package activation registers
-all =src/= subdirectories on ~load-path~; raw =emacs -Q= invocations without package activation
-should pass =-L src -l lispm-ui= (or =-L src -l lispm-sdk=, or =-L src/sdk= for ~lispm-prebuilt~
-alone).
+=src/= and all its subdirectories on ~load-path~.
 
 * Design System 2.0, Form 2.0 & App Kit (~lispm-kit-define-app~)
 

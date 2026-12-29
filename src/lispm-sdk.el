@@ -41,7 +41,10 @@
 (eval-and-compile
   (let* ((file (or (and (fboundp 'macroexp-file-name) (macroexp-file-name))
                    load-file-name buffer-file-name))
-         (src-dir (and file (file-name-directory file))))
+         (src-dir (and file (file-name-directory file)))
+         (root-dir (and src-dir (file-name-directory (directory-file-name src-dir)))))
+    (when (and root-dir (file-exists-p (expand-file-name "lispm-ui.el" root-dir)))
+      (add-to-list 'load-path root-dir))
     (when src-dir
       (add-to-list 'load-path src-dir)
       (dolist (entry (directory-files src-dir t "\\`[^.]"))

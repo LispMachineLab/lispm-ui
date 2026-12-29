@@ -8,6 +8,9 @@ keys that work every one of them from the keyboard alone.  An application requir
 the same wherever it is shown, on LispM's desktop or in plain Emacs.  In code, the prefix is
 ~lispm-ui-~.
 
+The [[file:skills/lispm-ui/SKILL.md][LispM UI skill]] walks coding agents through building an independent Emacs
+application, checking its graphical and terminal views, and packaging it for distribution.
+
 * What it holds
 
 | =lispm-ui-base.el=    | where it is; whether a frame is a text terminal, where controls are drawn in text; lengths in pixels, counted in cells there |

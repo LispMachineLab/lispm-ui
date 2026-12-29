@@ -48,14 +48,14 @@
 ;;; Code:
 
 (eval-and-compile
-  (let* ((file (or load-file-name buffer-file-name
-                   (bound-and-true-p byte-compile-current-file)))
+  (let* ((file (or (and (fboundp 'macroexp-file-name) (macroexp-file-name))
+                   load-file-name buffer-file-name))
          (src-dir (and file (file-name-directory file))))
     (when src-dir
       (add-to-list 'load-path src-dir)
-      (let ((kit-dir (expand-file-name "kit" src-dir)))
-        (when (file-directory-p kit-dir)
-          (add-to-list 'load-path kit-dir))))))
+      (dolist (entry (directory-files src-dir t "\\`[^.]"))
+        (when (file-directory-p entry)
+          (add-to-list 'load-path entry))))))
 
 (require 'lispm-kit-commands)
 (require 'lispm-kit-i18n)

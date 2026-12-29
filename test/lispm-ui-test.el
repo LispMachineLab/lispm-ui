@@ -4639,5 +4639,38 @@ selected so Return chooses that folder itself, and Shortcuts offers Go to Folder
         '(nil t nil t super nil)
       (should (lispm-ui-menu--super-key-p)))))
 
+(ert-deftest lispm-ui-test-src-layout-autoloads-and-kit-isolation ()
+  "Single `-L src' loads Kit autoloads and `loaddefs-generate' exposes nested features."
+  (let* ((emacs-exe (expand-file-name invocation-name invocation-directory))
+         (src-dir (expand-file-name "src" lispm-ui-test--directory))
+         (tmp (make-temp-file "lispm-ui-autoloads-" t)))
+    (unwind-protect
+        (progn
+          ;; 1. Kit-only consumer with only `-L src' can expand `lispm-kit-define-app'.
+          (with-temp-buffer
+            (let ((code (call-process
+                         emacs-exe nil t nil
+                         "-Q" "--batch" "-L" src-dir "-l" "lispm-kit"
+                         "--eval"
+                         "(progn (lispm-kit-define-app lispm-kit-smoke :title \"Smoke\" :routes (list (list (quote home) :label \"Home\" :render (lambda (&rest _) \"ok\")))) (princ \"KIT_OK\"))")))
+              (should (eql code 0))
+              (should (string-match-p "KIT_OK" (buffer-string)))))
+          ;; 2. `loaddefs-generate' inside a package `src/' directory generates
+          ;;    working load-path registration and nested public autoloads.
+          (let* ((pkg-src (expand-file-name "src" tmp))
+                 (pkg-autoloads (expand-file-name "lispm-ui-autoloads.el" pkg-src)))
+            (copy-directory src-dir pkg-src t t nil)
+            (require 'loaddefs-gen)
+            (loaddefs-generate pkg-src pkg-autoloads)
+            (with-temp-buffer
+              (let ((code (call-process
+                           emacs-exe nil t nil
+                           "-Q" "--batch" "-L" pkg-src "-l" pkg-autoloads
+                           "--eval"
+                           "(progn (require (quote lispm-prebuilt)) (princ (list (fboundp (quote lispm-llm-provider-configure)) (fboundp (quote lispm-kit-define-app)) (fboundp (quote lispm-package-build-macos)) (featurep (quote lispm-prebuilt)))))")))
+                (should (eql code 0))
+                (should (string-match-p "(t t t t)" (buffer-string)))))))
+      (delete-directory tmp t))))
+
 (provide 'lispm-ui-test)
 ;;; lispm-ui-test.el ends here

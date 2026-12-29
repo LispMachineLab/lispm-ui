@@ -283,6 +283,7 @@ event once INTERVAL elapses.  CLOCK defaults to `float-time'."
                (:predicate lispm-ui-store-p))
   "Named reactive state container owning independent signal slices."
   (slices nil :type hash-table)
+  (present nil :type hash-table)
   (initial nil :type list)
   (test #'equal :type function)
   (disposed nil :type boolean))
@@ -293,12 +294,15 @@ Each key holds an independent `lispm-ui-signal' compared with TEST
 \(default `equal')."
   (let* ((cmp (or test #'equal))
          (table (make-hash-table :test #'eq))
+         (present (make-hash-table :test #'eq))
          (store (lispm-ui-store--create
                  :slices table
+                 :present present
                  :initial (copy-sequence initial-plist)
                  :test cmp)))
     (cl-loop for (k v) on initial-plist by #'cddr
-             do (puthash k (lispm-ui-signal v cmp) table))
+             do (puthash k (lispm-ui-signal v cmp) table)
+                (puthash k t present))
     (when lispm-ui-frp--current-scope
       (lispm-ui-scope-add lispm-ui-frp--current-scope
                           (lambda () (lispm-ui-store-dispose store))))
@@ -320,16 +324,21 @@ Each key holds an independent `lispm-ui-signal' compared with TEST
   "Atomically update slice KEY to VALUE (and MORE key-value pairs) in STORE."
   (unless (lispm-ui-store-p store)
     (signal 'lispm-ui-frp-error (list "Not a store" store)))
-  (lispm-ui-frp-batch
-    (lispm-ui-signal-set (lispm-ui-store-signal store key) value)
-    (cl-loop for (k v) on more by #'cddr
-             do (lispm-ui-signal-set (lispm-ui-store-signal store k) v)))
+  (let ((present (lispm-ui-store-present store)))
+    (lispm-ui-frp-batch
+      (puthash key t present)
+      (lispm-ui-signal-set (lispm-ui-store-signal store key) value)
+      (cl-loop for (k v) on more by #'cddr
+               do (puthash k t present)
+                  (lispm-ui-signal-set (lispm-ui-store-signal store k) v))))
   value)
 
 (defun lispm-ui-store-update (store key fn &rest args)
   "Update slice KEY in STORE by applying FN to its current value and ARGS."
-  (let ((sig (lispm-ui-store-signal store key)))
-    (lispm-ui-signal-set sig (apply fn (lispm-ui-signal-get sig) args))))
+  (let* ((sig (lispm-ui-store-signal store key))
+         (next (apply fn (lispm-ui-signal-get sig) args)))
+    (puthash key t (lispm-ui-store-present store))
+    (lispm-ui-signal-set sig next)))
 
 (defun lispm-ui-store-select (store keys fn &optional test)
   "Return a derived signal selecting KEYS from STORE through FN.
@@ -344,23 +353,42 @@ single key passes through its value and multiple keys pass a list."
                            (lambda (&rest vals) vals)))))
     (lispm-ui-signal-derived sigs project (or test #'equal))))
 
+(defun lispm-ui-store--key-persisted-p (store key sig)
+  "Return non-nil when KEY with signal SIG is explicitly present in STORE."
+  (or (gethash key (lispm-ui-store-present store))
+      (lispm-ui-signal-written sig)))
+
 (defun lispm-ui-store-snapshot (store)
-  "Return a fresh plist snapshot of all slice values in STORE."
+  "Return a fresh plist snapshot of all explicitly present slices in STORE."
   (let ((plist nil))
     (maphash (lambda (k sig)
-               (setq plist (plist-put plist k (lispm-ui-signal-get sig))))
+               (when (lispm-ui-store--key-persisted-p store k sig)
+                 (setq plist (plist-put plist k (lispm-ui-signal-get sig)))))
              (lispm-ui-store-slices store))
     plist))
 
 (defun lispm-ui-store-reset (store &optional snapshot)
   "Reset STORE slices to SNAPSHOT (or original initial values) in one batch."
-  (let ((target (or snapshot (lispm-ui-store-initial store))))
+  (let ((target (or snapshot (lispm-ui-store-initial store)))
+        (initial (lispm-ui-store-initial store))
+        (present (lispm-ui-store-present store)))
+    (clrhash present)
     (lispm-ui-frp-batch
       (maphash (lambda (k sig)
-                 (lispm-ui-signal-set sig (plist-get target k)))
+                 (cond
+                  ((plist-member target k)
+                   (puthash k t present)
+                   (lispm-ui-signal-set sig (plist-get target k)))
+                  ((plist-member initial k)
+                   (puthash k t present)
+                   (lispm-ui-signal-set sig nil))
+                  (t
+                   (lispm-ui-signal-set sig nil)
+                   (setf (lispm-ui-signal-written sig) nil))))
                (lispm-ui-store-slices store))
       (cl-loop for (k v) on target by #'cddr
-               do (lispm-ui-signal-set (lispm-ui-store-signal store k) v))))
+               do (puthash k t present)
+                  (lispm-ui-signal-set (lispm-ui-store-signal store k) v))))
   store)
 
 (defun lispm-ui-store-dispose (store)

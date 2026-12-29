@@ -75,7 +75,7 @@
   history forward-stack
   split side-buffers
   size-hook select-hook
-  state-file state-load-failed last-saved-state
+  state-file state-load-failed last-saved-snapshot
   dirty active rendering closed)
 
 (defvar-local lispm-kit-app--current nil
@@ -263,24 +263,136 @@ existed but could not be read or migrated."
   (car (lispm-kit-app--load-state-result
         spec (lispm-kit-app--resolve-state-file spec))))
 
+(defun lispm-kit-app--prin1-to-string (value)
+  "Return a lossless, printer-setting-independent `prin1' string for VALUE."
+  (prin1-to-string value nil '(t (circle . t) (escape-newlines . t) (gensym . t))))
+
+(defun lispm-kit-app--normalize-value (value &optional active depth memo)
+  "Return VALUE with nested hash tables normalized to sorted entry lists.
+ACTIVE maps active ancestor containers to recursion DEPTH for cycle handling,
+and MEMO caches completed containers so shared DAGs stay linear."
+  (let* ((active (or active (make-hash-table :test #'eq)))
+         (memo (or memo (make-hash-table :test #'eq)))
+         (depth (or depth 0))
+         (seen-depth (gethash value active)))
+    (cond
+     (seen-depth (list 'lispm-kit-app--cycle (- depth seen-depth)))
+     ((gethash value memo))
+     ((hash-table-p value)
+      (puthash value depth active)
+      (let ((res (unwind-protect
+                     (let ((entries nil))
+                       (maphash (lambda (k v)
+                                  (push (cons (lispm-kit-app--normalize-value
+                                               k active (1+ depth) memo)
+                                              (lispm-kit-app--normalize-value
+                                               v active (1+ depth) memo))
+                                        entries))
+                                value)
+                       (list 'lispm-kit-app--ht
+                             (hash-table-test value)
+                             (hash-table-weakness value)
+                             (sort entries (lambda (a b)
+                                             (string-lessp (lispm-kit-app--prin1-to-string a)
+                                                           (lispm-kit-app--prin1-to-string b))))))
+                   (remhash value active))))
+        (puthash value res memo)
+        res))
+     ((consp value)
+      (let* ((head (cons nil nil))
+             (tail head)
+             (cur value)
+             (marked nil)
+             (d depth))
+        (unwind-protect
+            (progn
+              (puthash cur d active)
+              (push cur marked)
+              (setcar head (lispm-kit-app--normalize-value (car cur) active (1+ d) memo))
+              (setq cur (cdr cur)
+                    d (1+ d))
+              (while (consp cur)
+                (cond
+                 ((gethash cur active)
+                  (setcdr tail (list 'lispm-kit-app--cycle (- d (gethash cur active))))
+                  (setq cur nil))
+                 ((gethash cur memo)
+                  (setcdr tail (gethash cur memo))
+                  (setq cur nil))
+                 (t
+                  (puthash cur d active)
+                  (push cur marked)
+                  (let ((cell (cons (lispm-kit-app--normalize-value (car cur) active (1+ d) memo)
+                                    nil)))
+                    (setcdr tail cell)
+                    (setq tail cell
+                          cur (cdr cur)
+                          d (1+ d))))))
+              (when cur
+                (setcdr tail (lispm-kit-app--normalize-value cur active d memo)))
+              (puthash value head memo)
+              head)
+          (dolist (node marked)
+            (remhash node active)))))
+     ((vectorp value)
+      (puthash value depth active)
+      (let ((res (unwind-protect
+                     (apply #'vector
+                            (mapcar (lambda (x)
+                                      (lispm-kit-app--normalize-value x active (1+ depth) memo))
+                                    value))
+                   (remhash value active))))
+        (puthash value res memo)
+        res))
+     ((recordp value)
+      (puthash value depth active)
+      (let ((res (unwind-protect
+                     (let* ((len (length value))
+                            (out (make-record (aref value 0) (1- len) nil)))
+                       (cl-loop for i from 1 below len
+                                do (aset out i (lispm-kit-app--normalize-value
+                                                (aref value i) active (1+ depth) memo)))
+                       out)
+                   (remhash value active))))
+        (puthash value res memo)
+        res))
+     (t value))))
+
+(defun lispm-kit-app--serialize-state (store)
+  "Return a deterministic `prin1' string of explicitly present slices in STORE."
+  (when (lispm-ui-store-p store)
+    (let ((pairs nil))
+      (maphash (lambda (k sig)
+                 (when (lispm-ui-store--key-persisted-p store k sig)
+                   (push (cons k (lispm-kit-app--normalize-value
+                                  (lispm-ui-signal-get sig)))
+                         pairs)))
+               (lispm-ui-store-slices store))
+      (setq pairs (sort pairs (lambda (a b)
+                                (string-lessp (lispm-kit-app--prin1-to-string (car a))
+                                              (lispm-kit-app--prin1-to-string (car b))))))
+      (lispm-kit-app--prin1-to-string pairs))))
+
 (defun lispm-kit-app--state-modified-p (app)
-  "Return non-nil when APP state differs from its last loaded or saved snapshot."
-  (or (lispm-kit-app-instance-dirty app)
-      (not (equal (lispm-kit-app-state app)
-                  (lispm-kit-app-instance-last-saved-state app)))))
+  "Return non-nil when APP store differs from its last loaded or saved snapshot."
+  (let ((store (lispm-kit-app-instance-store app)))
+    (and (lispm-ui-store-p store)
+         (not (equal (lispm-kit-app--serialize-state store)
+                     (lispm-kit-app-instance-last-saved-snapshot app))))))
 
 (defun lispm-kit-app--auto-save-p (app)
   "Return non-nil when APP should automatically persist state on close/exit."
   (and (lispm-kit-app-instance-p app)
-       (lispm-kit-app--state-modified-p app)
+       (stringp (lispm-kit-app-instance-state-file app))
        (not (lispm-kit-app-instance-state-load-failed app))
-       (stringp (lispm-kit-app-instance-state-file app))))
+       (lispm-kit-app--state-modified-p app)))
 
 (defun lispm-kit-app-save-state (app)
   "Atomically persist APP store snapshot and `:state-version' to `:state-file'."
   (when (lispm-kit-app-instance-p app)
     (let* ((buf (lispm-kit-app-instance-buffer app))
            (spec (lispm-kit-app-instance-spec app))
+           (store (lispm-kit-app-instance-store app))
            (file (or (lispm-kit-app-instance-state-file app)
                      (if (buffer-live-p buf)
                          (with-current-buffer buf
@@ -289,6 +401,7 @@ existed but could not be read or migrated."
       (when file
         (let* ((dir (file-name-directory file))
                (snapshot (lispm-kit-app-state app))
+               (baseline (lispm-kit-app--serialize-state store))
                (payload (list :version (lispm-kit-app-spec-state-version spec)
                               :state snapshot))
                (tmp nil))
@@ -298,14 +411,10 @@ existed but could not be read or migrated."
           (unwind-protect
               (progn
                 (with-temp-file tmp
-                  (let ((print-level nil)
-                        (print-length nil)
-                        (print-circle nil))
-                    (prin1 payload (current-buffer))
-                    (insert "\n")))
+                  (insert (lispm-kit-app--prin1-to-string payload) "\n"))
                 (rename-file tmp file t)
                 (setf (lispm-kit-app-instance-state-file app) file
-                      (lispm-kit-app-instance-last-saved-state app) (copy-tree snapshot)
+                      (lispm-kit-app-instance-last-saved-snapshot app) baseline
                       (lispm-kit-app-instance-state-load-failed app) nil
                       (lispm-kit-app-instance-dirty app) nil)
                 file)
@@ -642,7 +751,8 @@ existed but could not be read or migrated."
                  (loaded (lispm-kit-app--load-state-result spec launch-state-file))
                  (init-state (car loaded))
                  (load-failed (cdr loaded))
-                 (store (lispm-ui-with-scope scope (lispm-ui-store init-state)))
+                 (store (lispm-ui-with-scope scope
+                          (lispm-ui-store init-state #'equal-including-properties)))
                  (rev (lispm-ui-with-scope scope (lispm-ui-signal 0)))
                  (r-id (or route (lispm-kit-app-spec-default-route spec)
                            (car (car (lispm-kit-app-spec-routes spec)))))
@@ -655,7 +765,9 @@ existed but could not be read or migrated."
                        :rev-signal rev
                        :state-file launch-state-file
                        :state-load-failed load-failed
-                       :last-saved-state (copy-tree init-state)
+                       :last-saved-snapshot
+                       (when (or launch-state-file (lispm-kit-app-spec-state-file spec))
+                         (lispm-kit-app--serialize-state store))
                        :history (when r-id (list (list :route r-id :params params :label r-lbl)))
                        :split (lispm-ui-split-create :main-window (selected-window)))))
             (setq lispm-ui-view-scope scope
@@ -663,6 +775,14 @@ existed but could not be read or migrated."
             (lispm-kit-app--attach-hooks app buf spec)
             (when (functionp (lispm-kit-app-spec-on-mount spec))
               (funcall (lispm-kit-app-spec-on-mount spec) app))
+            (when (and (buffer-live-p buf)
+                       (null (lispm-kit-app-instance-state-file app))
+                       (lispm-kit-app-spec-state-file spec))
+              (with-current-buffer buf
+                (when-let* ((post-mount-file (lispm-kit-app--resolve-state-file spec)))
+                  (setf (lispm-kit-app-instance-state-file app) post-mount-file)
+                  (when (file-exists-p post-mount-file)
+                    (setf (lispm-kit-app-instance-state-load-failed app) t)))))
             (pop-to-buffer buf)
             (when-let* ((w (get-buffer-window buf)))
               (setf (lispm-ui-split-main-window (lispm-kit-app-instance-split app)) w

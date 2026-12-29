@@ -66,6 +66,7 @@
   (effects nil :type list)
   (cleanups nil :type list)
   (version 0 :type integer)
+  (written nil :type boolean)
   (source-versions nil :type list)
   (disposed nil :type boolean))
 
@@ -424,6 +425,7 @@ propagate once in topological order when the outermost batch commits."
   "Set source SIGNAL to VALUE, propagating changes if different."
   (unless (lispm-ui-signal-source-p signal)
     (signal 'lispm-ui-frp-error (list "Cannot set a derived signal" signal)))
+  (setf (lispm-ui-signal-written signal) t)
   (let ((old (lispm-ui-signal-value signal)))
     (unless (funcall (lispm-ui-signal-test signal) old value)
       (setf (lispm-ui-signal-value signal) value)

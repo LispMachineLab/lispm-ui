@@ -46,6 +46,7 @@ application, checking its graphical and terminal views, and packaging it for dis
 | =lispm-ui-tokens.el=  | semantic color roles, WCAG AA/AAA contrast helpers, spacing, radius, and typography faces                                |
 | =lispm-ui-icons-catalog.el= | 52 built-in 16×16 stroke vector UI icons with theme-aware tinting                                                   |
 | =lispm-ui-view.el=    | UI buffer hygiene base mode (`lispm-ui-view-mode`), focus cycling, and scroll preservation                              |
+| =lispm-ui-figure.el=  | interactive images beside or above styled text, with a text alternative on terminals                                    |
 | =lispm-ui-layout.el=  | compositional `vstack`, `hstack`, `card`, `grid`, `toolbar`, `footer-bar`, and multi-pane `lispm-ui-split`               |
 | =lispm-ui-controls-extra.el= | semantic buttons (`primary`/`ghost`/`destructive`), switch, slider, stepper, segmented control, tristate checkbox  |
 | =lispm-ui-input.el=   | embeddable read-only-buffer TextInput, Combobox, and TagInput with IME & selection-replace semantics                     |
@@ -241,6 +242,35 @@ and declarative application shells:
                              (lispm-ui-kv-render
                               `((:key cnt :label "Count" :value ,(format "%s" (plist-get state :count)))))))))
 #+end_src
+
+** Figures and text
+
+~lispm-ui-figure~ returns a string ready to insert at the start of a line.
+Slices share a centered image and its mouse map. The caller's image
+descriptor stays unchanged. Supply the displayed size in pixels, use zero line
+spacing, and wrap the text to fit its column with ~lispm-ui-text-wrap-pixels~.
+Give each row enough height for its tallest glyph to keep adjacent image
+slices together. A pair ~(HEIGHT . STRING)~ sets one row's pixel height.
+If the remaining slice is shorter than the next row, that row starts
+below the image, next to the caption if present.
+
+#+begin_src emacs-lisp
+(require 'lispm-ui)
+(setq-local line-spacing 0)
+(let ((plot (svg-create 144 96)))
+  (svg-circle plot 72 48 36 :fill "none" :stroke "#167878")
+  (insert (lispm-ui-figure (lispm-ui-svg-image plot)
+                           (list (cons 32 (propertize "Circle" 'face 'bold))
+                                 "Radius 36 px")
+                           :width 144 :height 96 :row-height 24
+                           :indent 2 :gap 16 :alt "Circle, 72 px across")))
+#+end_src
+
+A one-line ~:caption~ directly under the image can include text buttons.
+Use ~:stacked t~ on narrow displays to place text below the image. A text
+terminal or a nil image uses ~:alt~ above the text and counts ~:indent~ in
+columns. Terminal controls keep their labels and actions. On a graphical
+display, inline images in the text still work when the main image is nil.
 
 * Standalone packaging
 

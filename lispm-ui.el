@@ -82,6 +82,7 @@
 ;;   lispm-ui-icons.el  icons, found by name: an interface's own, or
 ;;                      the alerts' and files', which LispM UI has
 ;;   lispm-ui-view.el   UI buffer hygiene base mode and scroll preservation
+;;   lispm-ui-figure.el interactive images beside or above styled text
 ;;   lispm-ui-layout.el compositional stack, card, grid, bar, and split primitives
 ;;   lispm-ui-tabs.el   tab strips and folder-tab panes, drawn and in text
 ;;   lispm-ui-controls.el
@@ -161,6 +162,7 @@
 (require 'lispm-ui-controls-extra)
 (require 'lispm-ui-view)
 (require 'lispm-ui-layout)
+(require 'lispm-ui-figure)
 (require 'lispm-ui-input)
 (require 'lispm-ui-feedback)
 (require 'lispm-ui-data)

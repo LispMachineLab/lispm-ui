@@ -6,12 +6,15 @@ LOAD_FLAGS := $(addprefix -L ,$(SRC_DIRS))
 FILES = lispm-ui.el $(wildcard src/*/*.el)
 EXAMPLES = $(wildcard examples/*.el)
 
-.PHONY: all test compile i18n golden gallery
+.PHONY: all test lint compile i18n golden gallery
 
-all: test compile
+all: test lint compile
 
 test:
 	$(EMACS) -Q --batch $(LOAD_FLAGS) -l test/lispm-ui-test-suite.el -f ert-run-tests-batch-and-exit
+
+lint:
+	$(EMACS) -Q --batch -L . -l test/lispm-ui-layout-lint-test.el -f ert-run-tests-batch-and-exit
 
 # A check: the .elc files are removed again, as they would shadow the
 # sources of a checkout Emacs loads from.

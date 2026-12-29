@@ -470,9 +470,10 @@ Nothing is run; nil means the menu was cancelled, or had no items."
   (when items
     (let ((levels nil))
       (unwind-protect
-          (progn
-            (push (lispm-ui-menu--level items x y align) levels)
-            (lispm-ui-menu--loop (lambda () levels) (lambda (new) (setq levels new))))
+          (lispm-ui-modal-with-raw-input
+           (lambda ()
+             (push (lispm-ui-menu--level items x y align) levels)
+             (lispm-ui-menu--loop (lambda () levels) (lambda (new) (setq levels new)))))
         (dolist (level levels)
           (lispm-ui-popup-dispose (plist-get level :frame)))))))
 
@@ -608,7 +609,10 @@ without entering it."
                 (when-let* ((level (under event))
                             (index (lispm-ui-menu--level-index event level))
                             (chosen (nth index (plist-get level :items))))
-                  (unless (lispm-ui-menu--submenu chosen)
+                  (setq focus level)
+                  (unless (eql (plist-get level :highlight) index)
+                    (highlight level index))
+                  (unless (child level)
                     ;; As Mac OS 9 did, the chosen item blinks once.
                     (lispm-ui-menu--flash-chosen level index #'redraw)
                     (throw 'done chosen))))))))))))

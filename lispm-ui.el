@@ -127,6 +127,11 @@
 ;;   lispm-ui-form.el   forms, written as data
 ;;   lispm-kit-app.el   App Kit 2.0 declarative shell (`lispm-kit-define-app')
 ;;
+;; Canonical source: this repository is the single source of truth for
+;; `lispm-ui', `lispm-kit', `lispm-prebuilt', and `lispm-sdk' (the
+;; standalone `lispm-kit' and `lispm-prebuilt' repositories are archived;
+;; Finder lives in the desktop shell's built-in applications).
+;;
 ;; lispm-form.el keeps the names LispM's forms had before they moved
 ;; here, for programs written for them.
 ;;

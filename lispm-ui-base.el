@@ -73,11 +73,29 @@ a gap of fewer none."
          (lispm-ui--command-from-mouse nil))
      ,@body))
 
+(defmacro lispm-ui-with-gui-action (active &rest body)
+  "Run BODY with GUI action routing enabled when ACTIVE is non-nil.
+When ACTIVE is nil, both `lispm-ui-in-gui-action' and the recorded mouse
+command source are bound to nil; when ACTIVE is non-nil,
+`lispm-ui-in-gui-action' is bound to t and the mouse command source is
+preserved."
+  (declare (indent 1) (debug (form body)))
+  (let ((active-sym (make-symbol "active")))
+    `(let* ((,active-sym ,active)
+            (lispm-ui-in-gui-action (and ,active-sym t))
+            (lispm-ui--command-from-mouse
+             (and ,active-sym lispm-ui--command-from-mouse)))
+       ,@body)))
+
 (defvar lispm-ui-intercept-in-tests nil
   "Non-nil to let GUI interception hooks run even while ERT tests run.")
 
 (defvar lispm-ui--command-from-mouse nil
   "Non-nil when `this-command' was started by a mouse event.")
+
+(defun lispm-ui-command-from-mouse-p ()
+  "Return non-nil when `this-command' was started by a mouse event."
+  (and lispm-ui--command-from-mouse t))
 
 (defun lispm-ui--record-command-source ()
   "Record whether `this-command' was started by the mouse or the keyboard."

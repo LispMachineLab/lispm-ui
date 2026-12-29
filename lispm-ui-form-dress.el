@@ -63,6 +63,33 @@
 (defvar evil-local-mode)
 (defvar evil-state)
 (defvar lispm-ui-form--props)
+(defvar lispm-ui-form--fields)
+
+(defun lispm-ui-form-prop (prop &optional buffer)
+  "Return the value of form property PROP in BUFFER, by default the current one."
+  (plist-get (buffer-local-value 'lispm-ui-form--props (or buffer (current-buffer)))
+             prop))
+
+(defun lispm-ui-form-set-prop (prop value &optional buffer)
+  "Set form property PROP to VALUE in BUFFER, by default the current one.
+Return VALUE without mutating any shared caller plist."
+  (with-current-buffer (or buffer (current-buffer))
+    (setq lispm-ui-form--props
+          (plist-put (copy-sequence lispm-ui-form--props) prop value)))
+  value)
+
+(defun lispm-ui-form-fields (&optional buffer)
+  "Return a shallow copy of the field specifications of the form in BUFFER.
+BUFFER defaults to the current buffer."
+  (copy-sequence
+   (buffer-local-value 'lispm-ui-form--fields (or buffer (current-buffer)))))
+
+(defun lispm-ui-form-field-p (key &optional buffer)
+  "Return non-nil when KEY names a field of the form in BUFFER.
+BUFFER defaults to the current buffer."
+  (and (assq key (buffer-local-value 'lispm-ui-form--fields
+                                     (or buffer (current-buffer))))
+       t))
 
 ;;;; Dressing
 
@@ -103,10 +130,12 @@ text terminal, where the form draws it as text."
                                         :state (and pressed 'pressed) :focused focused))
          ('popup (lispm-ui-popup-button label :state (and pressed 'pressed) :focused focused)))))))
 
-(defun lispm-ui-form--well (file)
-  "Return an image well holding the picture in FILE, or empty for nil: the
-picture framed in a well sunk into the window, as Mac OS 9 drew one."
+(defun lispm-ui-form-well (file)
+  "Return an image well holding the picture in FILE, or empty for nil.
+The picture is framed in a well sunk into the window, as Mac OS 9 drew one."
   (lispm-ui-image-well file lispm-ui-form-well-size))
+
+(defalias 'lispm-ui-form--well #'lispm-ui-form-well)
 
 (defun lispm-ui-form-glyph (kind state label)
   "Return the image of a form's control, LispM UI's, or nil for text.

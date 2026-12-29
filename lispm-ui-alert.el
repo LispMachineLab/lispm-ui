@@ -63,12 +63,14 @@
 (defconst lispm-ui-alert-button-gap 10
   "Pixels between neighbouring buttons of an alert, ring to outline.")
 
-(defun lispm-ui-alert--wrap (text width face)
+(defun lispm-ui-alert-wrap (text width &optional face)
   "Return TEXT broken into lines no wider than WIDTH pixels in FACE.
 Lines break between words, or between the characters of Chinese and
 Japanese; a word wider than WIDTH stands alone."
   (lispm-ui-text-wrap
    text (lambda (line) (<= (lispm-ui-text-width line face) width))))
+
+(defalias 'lispm-ui-alert--wrap #'lispm-ui-alert-wrap)
 
 (cl-defgeneric lispm-ui-alert-layout (message detail buttons)
   "Return where an alert of MESSAGE, DETAIL and BUTTONS draws its parts.
@@ -240,12 +242,11 @@ buttons would not fit."
                                                                (lambda (b value) (equal (nth 1 b) value))))
                                 #'< placed))))
 
-(defun lispm-ui-alert--text (icon message detail buttons pressed focused)
-  "Return an alert of ICON, MESSAGE, DETAIL and BUTTONS on a text terminal,
-as text laid out by `lispm-ui-alert--text-layout'.  The icon
-is a mark in the alert colour; the button the keyboard is on is
-underlined; PRESSED and FOCUSED are as `lispm-ui-draw-alert'
-takes them."
+(defun lispm-ui-alert-text (icon message detail buttons pressed focused)
+  "Return an alert of ICON, MESSAGE, DETAIL and BUTTONS on a text terminal.
+Laid out by `lispm-ui-alert--text-layout'.  The icon is a mark in the
+alert colour; the button the keyboard is on is underlined; PRESSED and
+FOCUSED are as `lispm-ui-draw-alert' takes them."
   (let* ((layout (lispm-ui-alert--text-layout message detail buttons))
          (w (plist-get layout :width))
          (x lispm-ui-alert--text-x)
@@ -286,6 +287,8 @@ takes them."
                            column (+ (max at column) (string-width string))))
                    (concat line (make-string (max 0 (- w column)) ?\s))))
                rows "\n")))
+
+(defalias 'lispm-ui-alert--text #'lispm-ui-alert-text)
 
 (defun lispm-ui-alert--layout (message detail buttons)
   "Return the layout of an alert of MESSAGE, DETAIL and BUTTONS: in pixels,

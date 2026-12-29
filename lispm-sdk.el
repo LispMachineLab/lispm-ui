@@ -41,6 +41,7 @@
 (require 'lispm-ui)
 (require 'lispm-prebuilt)
 (require 'lispm-llm-provider)
+(require 'lispm-package)
 
 (provide 'lispm-sdk)
 ;;; lispm-sdk.el ends here

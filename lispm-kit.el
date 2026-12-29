@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026  Ryan.K
 
 ;; Author: Ryan.K
-;; URL: https://github.com/LispMachineLab/lispm-kit
+;; URL: https://github.com/LispMachineLab/lispm-ui
 ;; Version: 0.2.0
 ;; Package-Requires: ((emacs "30.1"))
 ;; Keywords: lisp, extensions
@@ -35,6 +35,9 @@
 ;;                          from catalogs of its own
 ;;   lispm-kit-app.el       declarative App Kit 2.0 shell, store, routing,
 ;;                          persistence, and lifecycle (`lispm-kit-define-app')
+;;
+;; Canonical source: bundled in `lispm-ui' (the standalone `lispm-kit'
+;; repository is archived).
 ;;
 ;; It is an application's to require, and knows of no interface:
 ;; Emacs's own shows what an application declares as it shows any

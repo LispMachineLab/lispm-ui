@@ -48,11 +48,14 @@
 ;;; Code:
 
 (eval-and-compile
-  (let* ((file (or (and (fboundp 'macroexp-file-name) (macroexp-file-name))
+  (let* ((file (or (bound-and-true-p byte-compile-current-file)
                    load-file-name buffer-file-name))
-         (src-dir (and file (file-name-directory file))))
-    (when src-dir
-      (add-to-list 'load-path src-dir)
+         (layer-dir (and file (file-name-directory file)))
+         (src-dir (and layer-dir (file-name-directory (directory-file-name layer-dir))))
+         (root-dir (and src-dir (file-name-directory (directory-file-name src-dir)))))
+    (when (and root-dir (file-exists-p (expand-file-name "lispm-ui.el" root-dir)))
+      (add-to-list 'load-path root-dir))
+    (when (and src-dir (file-directory-p src-dir))
       (dolist (entry (directory-files src-dir t "\\`[^.]"))
         (when (file-directory-p entry)
           (add-to-list 'load-path entry))))))

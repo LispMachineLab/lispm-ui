@@ -39,7 +39,7 @@
 ;; Batch usage:
 ;;
 ;;   Emacs command:
-;;   `emacs' -Q --batch -L src -l lispm-sdk -f lispm-package-batch-build -- \
+;;   `emacs' -Q --batch -L . -l lispm-ui -l lispm-package -f lispm-package-batch-build -- \
 ;;     --manifest app.eld --runtime /Applications/Emacs.app --output dist/
 
 ;;; Code:
@@ -888,7 +888,7 @@ Returns the number of `.el' source files copied."
           (when (member true-dir visited)
             (signal 'lispm-package-validation-error
                     (list (format "Cyclic symbolic link detected at %s" source))))
-          (dolist (child (directory-files target nil directory-files-no-dot-files-regexp))
+          (dolist (child (directory-files target nil "\\`[^.]"))
             (setq copied
                   (+ copied
                      (lispm-package--copy-sdk-sources

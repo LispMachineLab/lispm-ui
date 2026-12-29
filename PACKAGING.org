@@ -48,7 +48,7 @@ Run the batch packaging command with a compatible GNU Emacs 30.1+ =Emacs.app=
 runtime:
 
 #+begin_src sh
-emacs -Q --batch -L src -l lispm-sdk -f lispm-package-batch-build -- \
+emacs -Q --batch -L . -l lispm-ui -l lispm-package -f lispm-package-batch-build -- \
   --manifest app.eld \
   --runtime /Applications/Emacs.app \
   --output dist/
@@ -58,7 +58,7 @@ You can also pass fields directly on the command line (or override manifest
 fields):
 
 #+begin_src sh
-emacs -Q --batch -L src -l lispm-sdk -f lispm-package-batch-build -- \
+emacs -Q --batch -L . -l lispm-ui -l lispm-package -f lispm-package-batch-build -- \
   --name "Hello Counter" \
   --bundle-id org.lispmachinelab.hello-counter \
   --version 0.1.0 \
@@ -98,7 +98,7 @@ Inside the running app:
   ~:state-file~ paths point there automatically, and
   ~(lispm-kit-app-state-file "state.eld")~ resolves files inside it.
 - ~(lispm-kit-app-standalone-p)~ returns non-nil inside a packaged bundle.
-- Existing =emacs -Q -L src -l ... -f ...= entry points continue to work
+- Existing =emacs -Q -L . -l ... -f ...= entry points continue to work
   unchanged.
 
 * Signing and notarizing for distribution

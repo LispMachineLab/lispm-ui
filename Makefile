@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 EMACS ?= emacs
 
-SRC_DIRS := . src $(sort $(patsubst %/,%,$(dir $(wildcard src/*/*.el))))
+SRC_DIRS := . $(sort $(patsubst %/,%,$(dir $(wildcard src/*/*.el))))
 LOAD_FLAGS := $(addprefix -L ,$(SRC_DIRS))
-FILES = lispm-ui.el $(wildcard src/*.el src/*/*.el)
+FILES = lispm-ui.el $(wildcard src/*/*.el)
 EXAMPLES = $(wildcard examples/*.el)
 
 .PHONY: all test compile i18n golden gallery
@@ -18,7 +18,7 @@ test:
 compile:
 	$(EMACS) -Q --batch $(LOAD_FLAGS) --eval '(setq byte-compile-error-on-warn t)' \
 	  -f batch-byte-compile $(FILES) $(EXAMPLES); \
-	status=$$?; rm -f lispm-ui.elc src/*.elc src/*/*.elc examples/*.elc; exit $$status
+	status=$$?; rm -f lispm-ui.elc src/*/*.elc examples/*.elc; exit $$status
 
 # The messages each catalog of i18n/ lacks, and those it holds that the
 # code no longer gives.

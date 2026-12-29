@@ -35,14 +35,14 @@ jobs:
       - name: Byte-compile
         shell: bash
         run: |
-          load_flags=(-L . -L src)
+          load_flags=(-L .)
           for d in src/*/; do load_flags+=(-L "${d%/}"); done
           emacs -Q --batch "${load_flags[@]}" --eval '(setq byte-compile-error-on-warn t)' \
-            -f batch-byte-compile lispm-ui.el src/*.el src/*/*.el examples/*.el
-          rm -f lispm-ui.elc src/*.elc src/*/*.elc examples/*.elc
+            -f batch-byte-compile lispm-ui.el src/*/*.el examples/*.el
+          rm -f lispm-ui.elc src/*/*.elc examples/*.elc
       - name: Test
         shell: bash
         run: |
-          load_flags=(-L . -L src)
+          load_flags=(-L .)
           for d in src/*/; do load_flags+=(-L "${d%/}"); done
           emacs -Q --batch "${load_flags[@]}" -l test/lispm-ui-test-suite.el -f ert-run-tests-batch-and-exit

@@ -11,7 +11,7 @@
 ;;
 ;; Run directly from the `lispm-ui' repository root:
 ;;
-;;   emacs -Q -L src -l examples/settings-form.el -f lispm-ui-example-settings-form
+;;   emacs -Q -L . -l examples/settings-form.el -f lispm-ui-example-settings-form
 
 ;;; Code:
 

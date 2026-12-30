@@ -232,7 +232,9 @@ default."
 `lispm-kit-i18n-messages'."
   (let* ((finder-dir (expand-file-name "../builtin/finder" lispm-ui-test--directory))
          (finder-files (when (file-directory-p finder-dir)
-                         (directory-files finder-dir t "\\.el\\'")))
+                         (directory-files-recursively
+                          finder-dir "lispm-finder.*\\.el\\'" nil
+                          (lambda (dir) (not (equal (file-name-nondirectory dir) "test"))))))
          (files (append (lispm-ui-test--source-files) finder-files)))
     (lispm-kit-i18n-messages files
                              :tr '(lispm-ui-tr lispm-finder-tr)

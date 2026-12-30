@@ -14,6 +14,31 @@
 (require 'ert)
 (require 'lispm-ui-menu)
 
+(ert-deftest lispm-ui-menu-context-press-retargets-only-outside ()
+  "Keep the opening release and inside presses distinct from new targets."
+  (dolist (handoff '(nil t))
+    (let* ((inside '(down-mouse-3 (inside 1)))
+           (outside '(down-mouse-3 (outside 2)))
+           (events (list '(mouse-3 (outside 1)) inside outside 13))
+           (levels (list (list :frame 'child) (list :frame 'parent)))
+           seen
+           (lispm-ui-menu-outside-context-function
+            (and handoff (lambda (event) (push event seen)))))
+      (cl-letf (((symbol-function 'lispm-ui-modal-read)
+                 (lambda () (or (pop events) 'escape)))
+                ((symbol-function 'lispm-ui-modal-typed-p) #'ignore)
+                ((symbol-function 'lispm-ui-modal-over)
+                 (lambda (event frame) (and (eq event inside) (eq frame 'parent)))))
+        (should-not (lispm-ui-menu--loop (lambda () levels) #'ignore))
+        (should (equal events '(13)))
+        (should (equal seen (and handoff (list outside))))))))
+
+(ert-deftest lispm-ui-menu-context-callback-does-not-leak-into-actions ()
+  "A command opening a child menu cannot retarget its parent."
+  (let ((lispm-ui-menu-outside-context-function #'ignore))
+    (lispm-ui-menu-run
+     (list :action (lambda () (should-not lispm-ui-menu-outside-context-function))))))
+
 (ert-deftest lispm-ui-menu-first-paint ()
   "Keyboard menus open selected.  Mouse menus start unselected."
   (dolist (case '((keyboard 2) (mouse nil)))

@@ -80,23 +80,25 @@
      (funcall label-fn)
      (insert (lispm-ui-form--at :control))
      (lispm-ui-form--remember
-      key (widget-create (if (eq type 'password) 'lispm-ui-form-password 'editable-field)
-                         :size (max 200 (+ 32 (length (or value ""))))
-                         :format "%v"
-                         :value (or value "")
-                         :lispm-form-width (plist-get props :width)
-                         :lispm-form-props props
-                         :action (if (plist-get props :submit)
-                                     (lambda (&rest _) (lispm-ui-form-submit))
-                                   (lambda (&rest _) (widget-forward 1)))
-                         :notify (lambda (widget &optional _child event)
-                                   (unless (eq (car-safe event) 'before-change)
-                                     (lispm-ui-form--extend-text-end widget event)
-                                     (when (eq type 'password)
-                                       (lispm-ui-form--mask-password widget event))
-                                     (lispm-ui-form--one-line widget)
-                                     (lispm-ui-form--changed key (widget-value widget))
-                                     (lispm-ui-form--shape-field widget))))))))
+      key
+      (apply #'widget-create (if (eq type 'password) 'lispm-ui-form-password 'editable-field)
+             :format "%v"
+             :value (or value "")
+             :lispm-form-width (plist-get props :width)
+             :lispm-form-props props
+             :action (if (plist-get props :submit)
+                         (lambda (&rest _) (lispm-ui-form-submit))
+                       (lambda (&rest _) (widget-forward 1)))
+             :notify (lambda (widget &optional _child event)
+                       (unless (eq (car-safe event) 'before-change)
+                         (when (eq type 'password)
+                           (lispm-ui-form--mask-password widget event))
+                         (lispm-ui-form--one-line widget)
+                         (lispm-ui-form--changed key (widget-value widget))
+                         (lispm-ui-form--shape-field widget)))
+             (if (and (eq type 'text) (plist-get props :preserve-spaces))
+                 (list :size nil :value-create #'lispm-ui-form--literal-create)
+               (list :size (max 200 (+ 32 (length (or value "")))))))))))
 
 (defun lispm-ui-form--draw-text-area-field (key props value group label-fn)
   "Insert a multi-line `text-area' field KEY with PROPS and VALUE in GROUP."
@@ -268,36 +270,14 @@ when it was cut."
 
 ;;;; Field shaping & scrolling
 
-(defun lispm-ui-form--text-end (field)
-  "Return the end of FIELD's text, excluding its widget padding."
-  (if-let* ((end (widget-get field :lispm-text-end)))
-      (marker-position end)
-    (widget-field-text-end field)))
-
-(defun lispm-ui-form--literal-value (field)
-  "Return FIELD's text including any spaces preceding its padding."
-  (with-current-buffer (widget-field-buffer field)
-    (buffer-substring-no-properties (widget-field-start field)
-                                    (lispm-ui-form--text-end field))))
-
-(defun lispm-ui-form--track-text-end (field)
-  "Separate literal spaces in FIELD from fixed-width widget padding.
-Keep the marker before any padding the widget inserts, even when
-the user deletes the whole field including its padding."
-  (when (and (eq (widget-type field) 'editable-field)
-             (plist-get (widget-get field :lispm-form-props) :preserve-spaces)
-             (not (widget-get field :lispm-text-end)))
-    (let ((end (+ (widget-field-start field) (length (widget-get field :value)))))
-      (widget-put field :lispm-text-end (copy-marker end))
-      (widget-put field :value-get #'lispm-ui-form--literal-value))))
-
-(defun lispm-ui-form--extend-text-end (field event)
-  "Extend FIELD's literal value to include the text inserted by EVENT."
-  (when-let* ((marker (widget-get field :lispm-text-end))
-              ((eq (car-safe event) 'after-change))
-              (end (nth 2 event))
-              ((> end (marker-position marker))))
-    (set-marker marker (min end (widget-field-end field)))))
+(defun lispm-ui-form--literal-create (widget)
+  "Insert WIDGET as a variable-length, single-line text field.
+Fixed-size fields make widget padding part of kills and undo records.
+Use an unpadded field and draw the right edge on its terminator,
+outside the editable text.  Replace its newline before widget setup
+so the terminator stays on the same row."
+  (widget-field-value-create widget)
+  (subst-char-in-region (1- (point)) (point) ?\n ?\s t))
 
 (defun lispm-ui-form--shape ()
   "Shape the fields of the form in this buffer: each text field as wide as
@@ -305,7 +285,6 @@ the form's fields, each text area a panel as wide, the form's keys
 working in each."
   (dolist (field widget-field-list)
     (lispm-ui-form--field-keys field)
-    (lispm-ui-form--track-text-end field)
     (pcase (widget-type field)
       ((or 'editable-field 'lispm-ui-form-password) (lispm-ui-form--shape-field field))
       ('text (lispm-ui-form--shape-area field)))))
@@ -333,10 +312,11 @@ field's edge onto a line of its own.  Its padding, the blanks Emacs's
 widgets end a field of a fixed size with, is drawn as one blank reaching
 to the right edge, the rest of it hidden, so that the field is one run
 of its face, framed once."
-  (when (and (widget-field-start widget)
+  (when (and (widget-get widget :size)
+             (widget-field-start widget)
              (widget-field-end widget)
-             (lispm-ui-form--text-end widget)
-             (>= (lispm-ui-form--text-end widget) (1- (widget-field-end widget))))
+             (widget-field-text-end widget)
+             (>= (widget-field-text-end widget) (1- (widget-field-end widget))))
     (with-silent-modifications
       (save-excursion
         (goto-char (widget-field-end widget))
@@ -345,8 +325,9 @@ of its face, framed once."
           (insert-before-markers (make-string 32 ?\s))))
       (widget-put widget :size (- (widget-field-end widget) (widget-field-start widget)))))
   (let* ((start (widget-field-start widget))
-         (end (widget-field-end widget))
-         (text-end (lispm-ui-form--text-end widget))
+         (end (when-let* ((limit (widget-field-end widget)))
+                (if (widget-get widget :size) limit (1+ limit))))
+         (text-end (widget-field-text-end widget))
          (here (and start end (<= start (point) end)))
          ;; Blanks just typed are shown, though they end the text, until
          ;; point leaves them: they are as Emacs's widgets pad a field.
@@ -483,7 +464,7 @@ typed standing for itself, which Emacs's widgets take for none."
   (let ((start (widget-field-start field))
         (end (widget-field-end field)))
     (or (and start end (text-property-any start end 'lispm-ui-form-padding t))
-        (lispm-ui-form--text-end field))))
+        (widget-field-text-end field))))
 
 (defun lispm-ui-form--clamp-field-selection (field)
   "Clamp point and any active mark into one-line FIELD's editable text."
@@ -511,7 +492,7 @@ Select the whole value if COUNT is nil or exceeds the field length."
                          (goto-char (widget-field-end field))
                          (skip-chars-backward "\n" start)
                          (point))
-                     (lispm-ui-form--text-end field))))
+                     (widget-field-text-end field))))
     (goto-char (if count (min end (+ start (max 0 count))) end))
     (lispm-ui-form--keep-point)
     (push-mark start t t)
@@ -621,6 +602,13 @@ the keyboard."
 what the field holds, where a dialog's field keeps it, the field scrolled
 to show it.  A text field point has left shows its start again.  Run
 after each command in a form's buffer."
+  ;; End-of-line can move just past a literal field's display space.
+  ;; Keep the insertion point before that non-editable terminator.
+  (when-let* (((> (point) (point-min)))
+              ((get-text-property (1- (point)) 'lispm-ui-form-padding))
+              (previous (widget-field-find (1- (point))))
+              ((not (widget-get previous :size))))
+    (backward-char))
   (let* ((raw-field (widget-field-find (point)))
          (field (and raw-field
                      (memq (widget-type raw-field) '(editable-field lispm-ui-form-password))

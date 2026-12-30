@@ -368,6 +368,11 @@ Given STATE, EVENT, BUTTONS, DEFAULT, CANCEL and BUTTON-AT-FN, return
     (cond
      (key-button
       (cons state (list (list :flash-press (nth 1 key-button)))))
+     ((and (eq event 'lispm-ui-touch-cancel) (or held pressed))
+      (let ((next (lispm-ui-alert--copy-state state)))
+        (setf (lispm-ui-alert--state-held next) nil
+              (lispm-ui-alert--state-pressed next) nil)
+        (cons next '((:redraw)))))
      ((and (eq role 'cancel) (or cancel default))
       (cons state (list (list :return (or cancel default)))))
      ((and (eq role 'confirm) default)

@@ -103,14 +103,21 @@
     (should (equal (car-safe (car unread-command-events)) 'touchscreen-begin))))
 
 (ert-deftest lispm-ui-modal-canceled-touch-is-not-dialog-cancel ()
-  "Canceled touch yields `lispm-ui-touch-cancel', not `lispm-ui-modal-cancel-p'."
+  "Canceled touch yields `lispm-ui-touch-cancel' and clears held alert buttons."
   (let* ((win (selected-window))
          (pos (lispm-ui-android-test--posn win 5))
          (lispm-ui-modal--active-touch 7)
          (ev (lispm-ui-modal--normalize-touch-event
               (list 'touchscreen-end (cons 7 pos) t))))
     (should (eq ev 'lispm-ui-touch-cancel))
-    (should-not (lispm-ui-modal-cancel-p ev))))
+    (should-not (lispm-ui-modal-cancel-p ev))
+    (require 'lispm-ui-alert)
+    (let* ((state (lispm-ui-alert--make-state :focused 'ok :held 'ok :pressed 'ok))
+           (res (lispm-ui-alert--step state ev '(("OK" ok t)) 'ok nil (lambda (_e) nil)))
+           (next (car res)))
+      (should (null (lispm-ui-alert--state-held next)))
+      (should (null (lispm-ui-alert--state-pressed next)))
+      (should (equal (cdr res) '((:redraw)))))))
 
 (ert-deftest lispm-ui-modal-touch-recovers-when-active-contact-vanishes ()
   "Missing active ID in `touchscreen-update' cancels pending hold and clears state."
@@ -215,10 +222,10 @@ while adjacent rows, dragged contacts, and a third tap stay single `mouse-1'."
                (lambda ()
                  (lispm-ui-modal-with-text-input
                   (lambda ()
-                    (should (eq overriding-text-conversion-style t)))))))))
+                    (should (eq overriding-text-conversion-style 'lambda)))))))))
       (should (equal (nreverse tc-calls)
                      '((nil nil nil)
-                       (action t t)
+                       (action t lambda)
                        (nil nil nil)
                        (action t action))))
       (kill-buffer orig-buf))))

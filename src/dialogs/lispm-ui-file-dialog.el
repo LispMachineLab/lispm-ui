@@ -147,10 +147,11 @@ scrolled into view."
 
 (defun lispm-ui-file-dialog--scroll-to (dialog top)
   "Show DIALOG's list from row TOP, kept within its items."
-  (lispm-ui-modal-reset-double-tap)
-  (setf (lispm-ui-file-dialog--dialog-top dialog)
-        (max 0 (min top (- (length (lispm-ui-file-dialog--dialog-items dialog))
-                           lispm-ui-file-dialog-rows)))))
+  (let ((next (max 0 (min top (- (length (lispm-ui-file-dialog--dialog-items dialog))
+                                 lispm-ui-file-dialog-rows)))))
+    (unless (eql next (lispm-ui-file-dialog--dialog-top dialog))
+      (lispm-ui-modal-reset-double-tap)
+      (setf (lispm-ui-file-dialog--dialog-top dialog) next))))
 
 (defun lispm-ui-file-dialog--sort (dialog)
   "Sort DIALOG's items as it says, the item selected staying selected:
@@ -808,7 +809,9 @@ the list following it, until the mouse rises."
                 (setq event next))
               (when next
                 (push next unread-command-events))))
-          (cond ((or (lispm-ui-modal-mouse-up-p event) (lispm-ui-modal-cancel-p event))
+          (cond ((or (lispm-ui-modal-mouse-up-p event)
+                     (lispm-ui-modal-cancel-p event)
+                     (eq event 'lispm-ui-touch-cancel))
                  (throw 'done nil))
                 ((mouse-movement-p event)
                  (when-let* ((position (lispm-ui-modal-over event frame))

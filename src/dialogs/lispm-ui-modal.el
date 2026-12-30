@@ -79,8 +79,9 @@
           ((framep w) w))))
 
 (defun lispm-ui-modal-reset-double-tap ()
-  "Invalidate any pending touch double-tap candidate."
-  (setq lispm-ui-modal--last-tap nil))
+  "Invalidate any pending or in-progress touch double-tap candidate."
+  (setq lispm-ui-modal--last-tap nil
+        lispm-ui-modal--active-touch-double nil))
 
 (defun lispm-ui-modal--clear-touch-screen-tool ()
   "Clear modal and Emacs touch-screen tracking state after a touch ends."
@@ -252,7 +253,7 @@ requiring IME text entry wrap themselves with `lispm-ui-modal-with-text-input'."
          (buf (car-safe saved))
          (style (cdr-safe saved)))
     (unwind-protect
-        (let ((overriding-text-conversion-style t))
+        (let ((overriding-text-conversion-style 'lambda))
           (when (and style (buffer-live-p buf) (fboundp 'set-text-conversion-style))
             (with-current-buffer buf
               (set-text-conversion-style style t)))

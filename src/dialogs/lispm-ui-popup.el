@@ -37,6 +37,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'subr-x)
 (require 'lispm-ui-base)
 (require 'lispm-ui-palette)
@@ -131,8 +132,7 @@ It takes no focus, and hooks run for new frames do not see it.
 When WIDTH and HEIGHT are given, create the frame at that size so GTK
 and Wayland backends do not need to resize it from a placeholder size
 before its first paint."
-  (let* ((buffer (generate-new-buffer " *lispm-ui-popup*"))
-         (frame (let ((after-make-frame-functions nil)
+  (let* ((frame (let ((after-make-frame-functions nil)
                       (before-make-frame-hook nil)
                       (window-min-width 1)
                       (window-safe-min-width 1)
@@ -153,7 +153,10 @@ before its first paint."
                      (desktop-dont-save . t) (visibility . nil)
                      (background-color . ,(lispm-ui-color :chrome))
                      (foreground-color . ,(lispm-ui-color :text))
-                     ,@(lispm-ui-popup--frame-size-params parent width height))))))
+                     ,@(lispm-ui-popup--frame-size-params parent width height)))))
+         (buffer (generate-new-buffer " *lispm-ui-popup*")))
+    ;; Never infer ownership from the buffer currently being displayed.
+    (set-frame-parameter frame 'lispm-ui-popup-buffer buffer)
     (when (and width height)
       (set-frame-parameter frame 'lispm-ui-popup-size (cons width height)))
     (with-current-buffer buffer
@@ -177,50 +180,138 @@ before its first paint."
   "Delete popup FRAME, its shadow, its repaint timers and its buffer."
   (when (frame-live-p frame)
     (lispm-ui-popup--cancel-repaint frame)
-    (let ((buffer (window-buffer (frame-root-window frame)))
+    (let ((buffer (frame-parameter frame 'lispm-ui-popup-buffer))
           (shadow (frame-parameter frame 'lispm-ui-popup-shadow)))
       (when (frame-live-p shadow)
         (delete-frame shadow t))
       (delete-frame frame t)
-      (kill-buffer buffer))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+;;;; A short-lived spare for consecutive NS menus
+
+;; Mapping and destroying two native windows can take much longer than
+;; drawing the menu.  Retain at most one hidden pair, never the menu's
+;; text, callbacks or keymap.  Nested levels must own distinct frames.
+(cl-defstruct (lispm-ui-popup--spare (:constructor lispm-ui-popup--make-spare))
+  frame buffer shadow palette timer)
+
+(defvar lispm-ui-popup--spare nil
+  "Hidden NS menu awaiting reuse, or nil.")
+
+(defun lispm-ui-popup--forget (spare)
+  "Remove SPARE from the cache and stop its expiry timer."
+  (setq lispm-ui-popup--spare nil)
+  (cancel-timer (lispm-ui-popup--spare-timer spare)))
+
+(defun lispm-ui-popup--expire (spare)
+  "Dispose of SPARE if still parked, even if its parent has gone away."
+  (when (eq spare lispm-ui-popup--spare)
+    (lispm-ui-popup--forget spare)
+    (let ((buffer (lispm-ui-popup--spare-buffer spare)))
+      (dolist (frame (list (lispm-ui-popup--spare-shadow spare)
+                           (lispm-ui-popup--spare-frame spare)))
+        (when (frame-live-p frame) (delete-frame frame t)))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(defun lispm-ui-popup--take-menu (parent)
+  "Take the spare menu for PARENT, rejecting stale frames and palettes."
+  (when-let* ((spare lispm-ui-popup--spare))
+    (let ((frame (lispm-ui-popup--spare-frame spare))
+          (shadow (lispm-ui-popup--spare-shadow spare))
+          (buffer (lispm-ui-popup--spare-buffer spare)))
+      (if (and (frame-live-p frame) (not (frame-visible-p frame))
+               (eq (frame-parent frame) parent)
+               (buffer-live-p buffer)
+               (eq buffer (frame-parameter frame 'lispm-ui-popup-buffer))
+               (eq buffer (window-buffer (frame-root-window frame)))
+               (eq (lispm-ui-popup--spare-palette spare) lispm-ui-current-palette)
+               (frame-live-p shadow) (not (frame-visible-p shadow))
+               (eq (frame-parent shadow) parent)
+               (eq (frame-parameter frame 'lispm-ui-popup-shadow) shadow))
+          (progn (lispm-ui-popup--forget spare) frame)
+        (lispm-ui-popup--expire spare)
+        nil))))
+
+(defun lispm-ui-popup-menu-frame (parent width height)
+  "Take a spare menu for PARENT or make a new one at WIDTH by HEIGHT.
+The caller must size the frame after filling it."
+  (or (and (eq (framep parent) 'ns) (lispm-ui-popup--take-menu parent))
+      (lispm-ui-popup-make-frame parent width height)))
+
+(defun lispm-ui-popup-release-menu (frame)
+  "Release modal menu FRAME, briefly retaining one hidden NS menu pair."
+  (let (parked)
+    (unwind-protect
+        (when-let* (((eq (frame-live-p frame) 'ns))
+                    (shadow (frame-parameter frame 'lispm-ui-popup-shadow))
+                    ((frame-live-p shadow))
+                    (buffer (frame-parameter frame 'lispm-ui-popup-buffer))
+                    ((buffer-live-p buffer))
+                    ((eq buffer (window-buffer (frame-root-window frame)))))
+          (when lispm-ui-popup--spare (lispm-ui-popup--expire lispm-ui-popup--spare))
+          (make-frame-invisible frame t)
+          (make-frame-invisible shadow t)
+          (with-current-buffer buffer
+            (let ((inhibit-read-only t))
+              (buffer-disable-undo)
+              (erase-buffer)))
+          (let ((spare (lispm-ui-popup--make-spare
+                        :frame frame :shadow shadow :buffer buffer
+                        :palette lispm-ui-current-palette)))
+            (setf (lispm-ui-popup--spare-timer spare)
+                  (run-at-time 15 nil #'lispm-ui-popup--expire spare))
+            (setq lispm-ui-popup--spare spare parked t)))
+      (unless parked (lispm-ui-popup-dispose frame)))))
+
+(defun lispm-ui-popup--make-shadow (frame kind)
+  "Create the shadow for FRAME of KIND menu or alert."
+  (let* ((parent (frame-parent frame))
+         (after-make-frame-functions nil)
+         (before-make-frame-hook nil)
+         (color (if (eq kind 'alert)
+                    (lispm-ui-color :outline)
+                  (lispm-ui-grey lispm-ui-current-palette #x22)))
+         (size (if (and (eq kind 'menu) (eq (framep parent) 'ns))
+                   (lispm-ui-popup--frame-size-params
+                    parent (frame-pixel-width frame) (frame-pixel-height frame))
+                 '((width . 2) (height . 1))))
+         (shadow
+          (make-frame
+           `((parent-frame . ,parent)
+             (minibuffer . nil) (no-accept-focus . t) (no-focus-on-map . t)
+             (undecorated . t) (unsplittable . t) (no-other-frame . t)
+             (child-frame-border-width . 0) (internal-border-width . 0)
+             (left-fringe . 0) (right-fringe . 0)
+             (vertical-scroll-bars . nil) (horizontal-scroll-bars . nil)
+             (menu-bar-lines . 0) (tool-bar-lines . 0) (tab-bar-lines . 0)
+             (cursor-type . nil) (no-special-glyphs . t)
+             (desktop-dont-save . t) (visibility . nil)
+             (background-color . ,color) ,@size))))
+    (set-frame-parameter frame 'lispm-ui-popup-shadow shadow)
+    (set-window-buffer (frame-root-window shadow) (get-buffer-create " *lispm-ui-shadow*"))
+    (with-current-buffer " *lispm-ui-shadow*"
+      (setq-local mode-line-format nil header-line-format nil tab-line-format nil cursor-type nil)
+      (lispm-ui-popup-hold-size))
+    shadow))
 
 (defun lispm-ui-popup--shadow (frame kind)
   "Show the shadow of popup FRAME, a frame of its size a pixel down and right.
 KIND is `menu', whose shadow is a dark grey line along its right and
 bottom, or `alert', whose shadow is black.  The shadow is shown before
 FRAME, so FRAME stands over it."
-  (let* ((parent (frame-parent frame))
-         (color (if (eq kind 'alert)
-                    (lispm-ui-color :outline)
-                  (lispm-ui-grey lispm-ui-current-palette #x22)))
-         (shadow (let ((after-make-frame-functions nil)
-                       (before-make-frame-hook nil))
-                   (make-frame
-                    `((parent-frame . ,parent)
-                      (minibuffer . nil) (no-accept-focus . t) (no-focus-on-map . t)
-                      (undecorated . t) (unsplittable . t) (no-other-frame . t)
-                      (child-frame-border-width . 0) (internal-border-width . 0)
-                      (left-fringe . 0) (right-fringe . 0)
-                      (vertical-scroll-bars . nil) (horizontal-scroll-bars . nil)
-                      (menu-bar-lines . 0) (tool-bar-lines . 0) (tab-bar-lines . 0)
-                      (cursor-type . nil) (no-special-glyphs . t)
-                      (desktop-dont-save . t) (visibility . nil)
-                      (background-color . ,color)
-                      (width . 2) (height . 1))))))
-    (set-window-buffer (frame-root-window shadow) (get-buffer-create " *lispm-ui-shadow*"))
-    (with-current-buffer " *lispm-ui-shadow*"
-      (setq-local mode-line-format nil header-line-format nil tab-line-format nil cursor-type nil)
-      (lispm-ui-popup-hold-size))
+  (let ((shadow (or (frame-parameter frame 'lispm-ui-popup-shadow)
+                    (lispm-ui-popup--make-shadow frame kind))))
     (lispm-ui-popup-set-size shadow (frame-pixel-width frame) (frame-pixel-height frame))
     (pcase-let ((`(,x . ,y) (frame-position frame)))
       (set-frame-position shadow (1+ x) (1+ y)))
-    (set-frame-parameter frame 'lispm-ui-popup-shadow shadow)
     (make-frame-visible shadow)
     (raise-frame shadow)))
 
 (defun lispm-ui-popup-fill (frame text)
   "Replace popup FRAME's text with TEXT, scrolled to its start."
   (let ((window (frame-root-window frame)))
+    (unless (eq (frame-parameter frame 'lispm-ui-popup-buffer) (window-buffer window))
+      (error "Popup no longer owns its window buffer"))
     (with-current-buffer (window-buffer window)
       (let ((inhibit-read-only t))
         (erase-buffer)
@@ -239,7 +330,10 @@ FRAME keeps that size while its buffer holds it, see
         (window-min-height 1)
         (window-safe-min-height 1)
         (frame-resize-pixelwise t))
-    (set-frame-size frame width height t)))
+    (unless (and (eq (framep frame) 'ns)
+                 (= (frame-text-width frame) width)
+                 (= (frame-text-height frame) height))
+      (set-frame-size frame width height t))))
 
 (defun lispm-ui-popup--keep-size (window)
   "Size WINDOW's frame again as `lispm-ui-popup-set-size' last did, once
@@ -282,7 +376,9 @@ display draws at FRAME's edge."
                           (max 0 (min y (- (frame-pixel-height parent)
                                            (frame-pixel-height frame) 2)))))
     (when (and shadow (lispm-ui-popup--shadow-supported-p parent))
-      (when-let* ((old (frame-parameter frame 'lispm-ui-popup-shadow)))
+      (when-let* ((old (frame-parameter frame 'lispm-ui-popup-shadow))
+                  ((not (and (eq shadow 'menu) (eq (framep parent) 'ns)
+                             (frame-live-p old) (not (frame-visible-p old))))))
         (when (frame-live-p old)
           (delete-frame old t))
         (set-frame-parameter frame 'lispm-ui-popup-shadow nil))
@@ -290,12 +386,14 @@ display draws at FRAME's edge."
     (make-frame-visible frame)
     (raise-frame frame)
     (redisplay t)
-    (when-let* ((shadow-frame (frame-parameter frame 'lispm-ui-popup-shadow)))
-      (when (frame-live-p shadow-frame)
-        (raise-frame shadow-frame)))
-    (when (frame-live-p frame)
-      (raise-frame frame)
-      (lispm-ui-popup--schedule-repaint frame))))
+    ;; NS has already ordered the shadow and menu synchronously.  An
+    ;; additional raise of both after redisplay makes the shadow flash.
+    (unless (and (eq shadow 'menu) (eq (framep parent) 'ns))
+      (when-let* ((shadow-frame (frame-parameter frame 'lispm-ui-popup-shadow)))
+        (when (frame-live-p shadow-frame)
+          (raise-frame shadow-frame)))
+      (when (frame-live-p frame) (raise-frame frame)))
+    (when (frame-live-p frame) (lispm-ui-popup--schedule-repaint frame))))
 
 (provide 'lispm-ui-popup)
 ;;; lispm-ui-popup.el ends here

@@ -123,10 +123,9 @@ answers in the minibuffer."
 ICON is `caution', `stop' or `note'; DETAIL is a line or two under
 MESSAGE.  BUTTONS is a list of (LABEL VALUE ROLE KEYS...): ROLE
 `default' marks the button Return presses, `cancel' the one Escape
-does, its VALUE not nil, as an alert may take a Cancel worth nil for
-none; KEYS are events pressing a button too.  Shown by
-`lispm-ui-alert-function', else asked in the minibuffer, a letter a
-button, quitting choosing the cancel button."
+does, even when its VALUE is nil.  KEYS are events pressing a button too.
+Shown by `lispm-ui-alert-function', else asked in the minibuffer, a
+letter a button, quitting choosing the cancel button."
   (if lispm-ui-alert-function
       (funcall lispm-ui-alert-function icon message buttons detail)
     (lispm-ui--alert-in-minibuffer

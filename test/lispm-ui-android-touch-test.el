@@ -14,6 +14,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'lispm-ui)
+(require 'lispm-ui-menu)
 (require 'lispm-ui-modal)
 (require 'lispm-ui-view)
 (require 'lispm-ui-input)
@@ -204,6 +205,34 @@ while adjacent rows, dragged contacts, and a third tap stay single `mouse-1'."
                                   down-mouse-1 lispm-ui-touch-double-tap
                                   down-mouse-1 mouse-movement mouse-1
                                   down-mouse-1 mouse-1)))))
+
+(ert-deftest lispm-ui-menu-outside-touch-requires-stationary-tap ()
+  "Hand off taps but never a drag returning to the same menu title."
+  (let* ((noninteractive nil)
+         (double-click-time 500)
+         (double-click-fuzz 3)
+         (lispm-ui-modal--last-tap nil)
+         (win (selected-window))
+         (title (lispm-ui-android-test--posn win 5 '(10 . 10) 100))
+         (near (lispm-ui-android-test--posn win 5 '(11 . 10) 110))
+         (far (lispm-ui-android-test--posn win 5 '(400 . 300) 120)))
+    (cl-letf (((symbol-function 'display-graphic-p) #'always))
+      (cl-flet ((gesture (move end &optional cancel)
+                  (let ((unread-command-events
+                         (list (list 'touchscreen-begin (cons 7 title))
+                               (list 'touchscreen-update (list (cons 7 move)))
+                               (list 'touchscreen-end (cons 7 end) cancel)
+                               ?x)))
+                    (should (lispm-ui-modal-mouse-down-p (lispm-ui-modal-read)))
+                    (prog1 (car-safe (lispm-ui-menu--drain-outside-drag))
+                      (should (equal unread-command-events '(?x)))))))
+        (lispm-ui-modal-with-raw-input
+         (lambda ()
+           (should (eq (gesture near title) 'mouse-1))
+           (should (eq (gesture near title) 'lispm-ui-touch-double-tap))
+           (should-not (gesture far title))
+           (should-not (gesture near far))
+           (should-not (gesture near title t))))))))
 
 (ert-deftest lispm-ui-modal-with-text-input-restores-override-before-reset ()
   "`lispm-ui-modal-with-text-input' exits override scope before suspending IME again."

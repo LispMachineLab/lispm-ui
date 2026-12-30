@@ -340,6 +340,31 @@ the menus beside it."
           (should (eql (catch 'lispm-ui-menu-bar-step (choose '(?\C-f))) 1))
           (should (equal (catch 'lispm-ui-menu-bar-step (choose '(?m ?\C-f return))) "Inner")))))))
 
+(ert-deftest lispm-ui-test-menu-outside-click ()
+  "Hand the opener exactly one complete outside click, consuming its release."
+  (lispm-ui-test--with-menu-keys
+    (let* ((noninteractive nil)
+           (pos (list (selected-frame) 'tab-bar '(40 . 4) 100))
+           (down (list 'double-down-mouse-1 pos 2))
+           (up (list 'double-mouse-1 pos 2))
+           (last-input-event down)
+           (calls nil)
+           (lispm-ui-menu-outside-click-function
+            (lambda (press release) (push (list press release) calls))))
+      (cl-letf (((symbol-function 'display-graphic-p) #'always))
+        (cl-flet ((dismiss (event)
+                    (let ((unread-command-events
+                           (list 'tab-bar down (list 'mouse-movement pos) 'tab-bar event ?a 'escape)))
+                      (should-not (lispm-ui-menu-choose '((:label "One" :action ignore)) 0 0))
+                      unread-command-events)))
+          (should (equal (dismiss up) '(?a escape)))
+          (should (equal calls (list (list down up))))
+          (setq calls nil)
+          (should (equal (dismiss (list 'drag-mouse-1 pos pos)) '(?a escape)))
+          (should (equal (dismiss 'escape) '(?a escape)))
+          (should (equal (dismiss ?x) '(?x ?a escape)))
+          (should-not calls))))))
+
 (ert-deftest lispm-ui-test-menu-runs-the-item ()
   "A menu runs the action of the item chosen, a command interactively, as
 a menu of its own, not a step of a menu bar walk."
@@ -349,10 +374,12 @@ a menu of its own, not a step of a menu bar walk."
         (let ((unread-command-events '(return))
               (last-input-event ?\C-c)
               (lispm-ui-menu-bar-step t)
+              (lispm-ui-menu-outside-click-function #'ignore)
               (lispm-ui-menu-small t))
           (lispm-ui-menu `((:label "Go" :action ,(lambda () (setq ran (list lispm-ui-menu-bar-step
+                                                                            lispm-ui-menu-outside-click-function
                                                                             lispm-ui-menu-small))))))
-          (should (equal ran '(nil nil))))))))
+          (should (equal ran '(nil nil nil))))))))
 
 (ert-deftest lispm-ui-test-menu-text ()
   "A menu is drawn as Mac OS 9's: lit and shaded edges, items sixteen pixels

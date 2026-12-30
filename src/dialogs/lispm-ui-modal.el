@@ -355,7 +355,7 @@ Tab, C-f and C-n move on, Shift-Tab, C-b and C-p back."
 (defun lispm-ui-modal-over (event frame)
   "Return EVENT's position when it is over FRAME, else nil."
   (let ((position (event-end event)))
-    (when (and (windowp (posn-window position))
+    (when (and (window-live-p (posn-window position))
                (eq (window-frame (posn-window position)) frame))
       position)))
 

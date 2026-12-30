@@ -851,10 +851,14 @@ VALIDATE is called with `(VALUE PROPS)' -> error string or nil."
       (let ((beg (point-marker))
             (end (point-marker)))
         (set-marker-insertion-type beg nil)
-        (set-marker-insertion-type end t)
+        ;; `end' must not advance when subsequent form fields are inserted
+        ;; after this widget; `lispm-ui-form--scroll-list-render-rows' updates
+        ;; `end' explicitly after rendering rows.
+        (set-marker-insertion-type end nil)
         (lispm-ui-form--scroll-list-put key :beg beg)
         (lispm-ui-form--scroll-list-put key :end end)
-        (lispm-ui-form--scroll-list-render-rows key)))))
+        (lispm-ui-form--scroll-list-render-rows key)
+        (goto-char end)))))
 
 (provide 'lispm-ui-form-ext)
 ;;; lispm-ui-form-ext.el ends here

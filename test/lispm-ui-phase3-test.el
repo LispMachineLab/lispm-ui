@@ -369,5 +369,29 @@
             (should (equal help long-label))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest lispm-ui-phase3-scroll-list-preserves-following-fields-and-overlay ()
+  "Updating `scroll-list' candidates keeps subsequent fields intact and bounded."
+  (let* ((lispm-ui-language "en-US")
+         (buf (lispm-ui-form
+               "Scroll List Following Field"
+               '((models :type scroll-list :label "Other models"
+                         :candidates ("m1") :value nil)
+                 (max-tokens :type text :label "Max tokens" :value "4096")))))
+    (unwind-protect
+        (with-current-buffer buf
+          (lispm-ui-form-set-candidates 'models '("m1" "m2" "m3"))
+          (should (string-match-p "Max tokens:" (buffer-string)))
+          (should (string-match-p "4096" (buffer-string)))
+          ;; Filter input overlay must not expand over following rows.
+          (let ((max-ov-end
+                 (cl-loop for ov in (overlays-in (point-min) (point-max))
+                          when (eq (overlay-get ov 'face) 'lispm-ui-field)
+                          maximize (overlay-end ov))))
+            (should max-ov-end)
+            (should (< max-ov-end (save-excursion
+                                    (goto-char (point-min))
+                                    (search-forward "Max tokens:"))))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'lispm-ui-phase3-test)
 ;;; lispm-ui-phase3-test.el ends here

@@ -76,7 +76,7 @@
                      :button-pushed ((:shadow) ())
                      :tab ((:outline) (:outline))
                      :dialog ((:outline) (:outline)))
-            :button-cut t :button-focus 3
+            :button-cut t :button-focus 3 :popup-focus-outset 0
             :alert-gap 10 :alert-bottom 14
             :dialog-ground :border :dialog-inset 3 :dialog-body :content
             :strip-lines (:outline) :strip-ink :outline :tree-box :shadow
@@ -101,7 +101,7 @@
                      :tab ((:light) (:shadow))
                      :dialog ((:light) (:shadow))
                      :menu ((:light) (:shadow)))
-            :button-focus 4
+            :button-focus 4 :popup-focus-outset 0
             :alert-gap 8 :alert-bottom 12
             :dialog-ground :border-inactive :dialog-inset 0 :dialog-body :chrome
             :strip-lines (:shadow :light) :strip-ink :text :tree-box :text
@@ -361,6 +361,23 @@ framed in BEVEL (default `:raised')."
           (lispm-ui-svg-dotted svg (+ x (/ (- width text) 2) shift) (+ y inset shift)
                                text (- h inset inset) (plist-get palette :text)))))))
 
+(cl-defmethod lispm-ui-svg-popup-frame (svg x y palette width state focused
+                                            &context (lispm-ui-look (lispm-ui-look-family pc)))
+  "Draw a PC pop-up frame on SVG at X, Y in PALETTE.
+The frame spans WIDTH pixels.  STATE sets the bevel and label colour.
+When FOCUSED, ring the label area at LISPM-UI-LOOK's focus inset."
+  (let ((inset (lispm-ui-look-metric :button-focus))
+        (ink (plist-get palette :text))
+        (shadow (lispm-ui-pc-shadow palette))
+        (disabled (eq state 'disabled)))
+    (lispm-ui-svg-push-button svg x y palette "" width :state state)
+    ;; The label starts at 10.  Leave the last 24 pixels for the divider
+    ;; and arrows, even when the menu is wider than the selected label.
+    (when (and focused (not disabled) (> width 30))
+      (lispm-ui-svg-dotted svg (+ x 6) (+ y inset) (- width 30)
+                           (- lispm-ui-button-height inset inset) ink))
+    (list :label (if disabled shadow ink) :shade shadow)))
+
 (cl-defmethod lispm-ui-svg-bevel-button (svg x y palette width height
                                              &context (lispm-ui-look (lispm-ui-look-family pc))
                                              &key state label face)
@@ -425,10 +442,14 @@ framed in BEVEL (default `:raised')."
       (lispm-ui-svg-paint svg 5 3 1 5 ink))
     svg))
 
+(defun lispm-ui-pc--scroll-layout (height arrow)
+  "Lay out a PC scroll bar HEIGHT pixels tall with an ARROW at each end."
+  (list :track arrow :track-length (max 0 (- height arrow arrow))
+        :up 0 :down (- height arrow) :arrow arrow))
+
 (cl-defmethod lispm-ui-scroll-layout (height &context (lispm-ui-look (lispm-ui-look-family pc)))
-  "Lay a PC scroll bar HEIGHT pixels tall out: arrows at either end."
-  (let ((b lispm-ui-pc-scroll-button))
-    (list :track b :track-length (max 0 (- height b b)) :up 0 :down (- height b) :arrow b)))
+  "Lay out a PC scroll bar HEIGHT pixels tall with arrows at either end."
+  (lispm-ui-pc--scroll-layout height lispm-ui-pc-scroll-button))
 
 ;;;; Windows 3.2 (`win3') specifics
 
@@ -521,7 +542,7 @@ framed in BEVEL (default `:raised')."
                                          &context (lispm-ui-look (eql win3))
                                          &key front face close focused)
   "Return a Windows 3.2 tab WIDTH pixels wide reading LABEL."
-  (ignore close focused)
+  (ignore close)
   (let* ((face (or face 'lispm-ui-title))
          (h lispm-ui-tab-height)
          (w width)
@@ -533,10 +554,10 @@ framed in BEVEL (default `:raised')."
          (top (if front 0 2))
          (bottom (if front (+ h 2) (1- h))))
     (lispm-ui-svg-paint svg 0 0 w (+ h 3) (plist-get palette :chrome))
-    (unless front
+    (if front
+        (lispm-ui-svg-paint svg 1 (1+ top) (- w 2) (- bottom top) pane)
       (lispm-ui-svg-paint svg 0 h w 1 light)
       (lispm-ui-svg-paint svg 0 (1+ h) w 2 pane))
-    (lispm-ui-svg-paint svg 1 (1+ top) (- w 2) (- bottom top) pane)
     (lispm-ui-svg-paint svg 2 top (- w 4) 1 light)
     (lispm-ui-svg-paint svg 1 (1+ top) 1 (- bottom top) light)
     (lispm-ui-svg-paint svg (- w 2) (1+ top) 1 (- bottom top) outline)
@@ -547,6 +568,9 @@ framed in BEVEL (default `:raised')."
     (lispm-ui-svg-content
      svg label (/ (- w (lispm-ui-text-width label face)) 2) top (- h top)
      (plist-get palette :text) face)
+    (when (and focused (> w 9))
+      (lispm-ui-svg-dotted svg 4 (+ top 2) (- w 9) (- h top 4)
+                           (plist-get palette :text)))
     svg))
 
 (cl-defmethod lispm-ui-draw-check-box (palette on
@@ -600,24 +624,40 @@ framed in BEVEL (default `:raised')."
     (lispm-ui-svg-arrow svg (- width 12) 8 4 'down (plist-get palette :text))
     svg))
 
+(cl-defmethod lispm-ui-scroll-layout (height &context (lispm-ui-look (eql win3)))
+  "Lay out a Windows scroll bar of HEIGHT pixels.
+Keep at least a third for the track.  An arrow needs two rows to
+show direction and four for its bevel.  If it cannot fit, the track
+fills the bar inside its outline and both arrow targets disappear."
+  (let ((arrow (min lispm-ui-pc-scroll-button (/ height 3))))
+    (if (>= arrow 6)
+        (lispm-ui-pc--scroll-layout height arrow)
+      (list :track 1 :track-length (max 0 (- height 2)) :up 0 :down height :arrow 0))))
+
 (cl-defmethod lispm-ui-scroll-thumb (height start end min max
                                             &context (lispm-ui-look (eql win3)))
-  "Return the square thumb of a Windows 3.2 scroll bar HEIGHT pixels tall."
+  "Size and place the thumb in a Windows bar of HEIGHT pixels.
+START and END delimit the visible part of the range from MIN to MAX.
+With LISPM-UI-LOOK set to Windows, shorten the square thumb if needed
+to leave half of the track available for dragging."
   (let* ((layout (lispm-ui-scroll-layout height))
          (track (plist-get layout :track-length))
          (size (- max min))
          (shown (- end start))
-         (length lispm-ui-scroll-width))
-    (when (and (> size 0) (> track (* 2 length)) (or (> start min) (< end max)))
+         (length (min lispm-ui-scroll-width (/ track 2))))
+    (when (and (> size 0) (>= length 3) (or (> start min) (< end max)))
       (let ((fraction (/ (float (- start min)) (max 1 (- size shown)))))
         (cons (+ (plist-get layout :track) (round (* (- track length) (min 1.0 fraction))))
               length)))))
 
-(defun lispm-ui-pc--win3-scroll-button (svg y palette direction enabled)
-  "Draw on SVG from row Y a Windows 3.2 scroll bar arrow button."
-  (lispm-ui-pc-svg-raise svg 0 y lispm-ui-scroll-width lispm-ui-pc-scroll-button palette)
-  (lispm-ui-svg-arrow svg 4 (+ y 6) 4 direction
-                      (if enabled (plist-get palette :outline) (lispm-ui-pc-shadow palette))))
+(defun lispm-ui-pc--win3-scroll-button (svg y height palette direction enabled)
+  "Draw a Windows scroll arrow button of HEIGHT pixels on SVG at row Y.
+Use PALETTE to colour the arrow pointing in DIRECTION, dim unless ENABLED."
+  (lispm-ui-pc-svg-raise svg 0 y lispm-ui-scroll-width height palette)
+  (let ((size (min 4 (max 0 (- height 4)))))
+    (lispm-ui-svg-arrow svg (- (/ lispm-ui-scroll-width 2) size)
+                        (+ y (/ (- height size) 2)) size direction
+                        (if enabled (plist-get palette :outline) (lispm-ui-pc-shadow palette)))))
 
 (cl-defmethod lispm-ui-draw-scroll-bar (palette height thumb active
                                                 &context (lispm-ui-look (eql win3)))
@@ -625,11 +665,13 @@ framed in BEVEL (default `:raised')."
   (let* ((w lispm-ui-scroll-width)
          (svg (svg-create w height))
          (layout (lispm-ui-scroll-layout height))
+         (arrow (plist-get layout :arrow))
          (live (and active thumb)))
     (lispm-ui-svg-paint svg 0 0 w height (plist-get palette :chrome))
     (lispm-ui-svg-outline svg 0 0 w height (plist-get palette :outline))
-    (lispm-ui-pc--win3-scroll-button svg (plist-get layout :up) palette 'up live)
-    (lispm-ui-pc--win3-scroll-button svg (plist-get layout :down) palette 'down live)
+    (when (> arrow 0)
+      (lispm-ui-pc--win3-scroll-button svg (plist-get layout :up) arrow palette 'up live)
+      (lispm-ui-pc--win3-scroll-button svg (plist-get layout :down) arrow palette 'down live))
     (when live
       (lispm-ui-pc-svg-bevel svg 0 (car thumb) w (cdr thumb) palette :raised))
     svg))

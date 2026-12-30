@@ -59,12 +59,18 @@
 (declare-function lispm-ui-form-cancel "lispm-ui-form" ())
 (declare-function lispm-ui-form--first-field "lispm-ui-form" ())
 (declare-function lispm-ui-form--keep-point "lispm-ui-form-widgets" ())
+(declare-function lispm-ui-form-select-field "lispm-ui-form-widgets" ())
 (declare-function lispm-ui--save-file-in-minibuffer "lispm-ui-ask" (title directory name))
 (declare-function evil-normal-state "ext:evil-states" (&optional arg))
 (defvar evil-local-mode)
 (defvar evil-state)
 (defvar lispm-ui-form--props)
 (defvar lispm-ui-form--fields)
+
+(defvar lispm-ui-form-select-initial nil
+  "Bind non-nil around `lispm-ui-form-prompt' to select suggested text.
+Typing then replaces the suggestion.  Existing values normally start
+with the insertion point at the beginning of the field.")
 
 (defun lispm-ui-form-prop (prop &optional buffer)
   "Return the value of form property PROP in BUFFER, by default the current one."
@@ -302,6 +308,9 @@ from `lispm-ui-form-drawn-hook', and from an application's like it."
 
 ;;;; Modal prompt forms
 
+(defvar lispm-ui-form--active-modal nil
+  "Innermost form buffer owning focus, including during setup and teardown.")
+
 (defconst lispm-ui-form-choice-buttons-supported t
   "Non-nil when `choice' fields support inline `:buttons' and `:buttons-key'.")
 
@@ -402,7 +411,8 @@ returns a function of no arguments that closes it when the prompt ends.")
 
 (defun lispm-ui-form--prompt-choose-dir (title start)
   "Open `lispm-ui-choose-file' for a folder starting at START, preserving focus."
-  (let ((modal-frame (selected-frame)))
+  (let ((modal-frame (selected-frame))
+        (lispm-ui-form--active-modal nil))
     (condition-case nil
         (unwind-protect
             (lispm-ui-choose-file
@@ -501,15 +511,21 @@ cancelling.  Otherwise confirm before discarding modified user input."
                       (lispm-ui-form-set :value abbr))))))))))))
 
 (defun lispm-ui-form--modal-redirect-focus-p (closing modal-frame orig-frame buffer modal-depth)
-  "Return non-nil when focus strayed to ORIG-FRAME while MODAL-FRAME owns input."
+  "Return non-nil if another frame on this desktop took MODAL-FRAME's input.
+Leave child controls, nested prompts and unrelated top-level frames alone."
   (and (not closing)
        modal-frame
        (frame-live-p modal-frame)
-       (frame-visible-p modal-frame)
+       (eq (frame-visible-p modal-frame) t)
        (buffer-live-p buffer)
        (= (recursion-depth) modal-depth)
        (null (active-minibuffer-window))
-       (eq (selected-frame) orig-frame)))
+       (let ((other (selected-frame)))
+         (and (not (eq other modal-frame))
+              (or (eq other orig-frame)
+                  ;; Window decorations may add an extra parent frame.
+                  (and (eq (frame-root-frame modal-frame) (frame-root-frame other))
+                       (not (frame-ancestor-p modal-frame other))))))))
 
 (defun lispm-ui-form--make-modal-exiter (depth on-done)
   "Return modal exit closure for recursion DEPTH invoking ON-DONE."
@@ -520,9 +536,12 @@ cancelling.  Otherwise confirm before discarding modified user input."
       (when (= (recursion-depth) (1+ depth))
         (exit-recursive-edit)))))
 
-(defun lispm-ui-form--run-modal-buffer (buffer)
-  "Show modal form BUFFER, run `recursive-edit', and clean up on exit."
+(defun lispm-ui-form--run-modal-buffer (buffer &optional select-initial)
+  "Show modal form BUFFER, run `recursive-edit', and clean up on exit.
+If SELECT-INITIAL is non-nil, select the first text field's contents."
   (let ((orig-frame (selected-frame))
+        (lispm-ui-form-select-initial nil)
+        (lispm-ui-form--active-modal buffer)
         (modal-frame nil)
         (modal-depth (1+ (recursion-depth)))
         (cleanup nil)
@@ -544,19 +563,26 @@ cancelling.  Otherwise confirm before discarding modified user input."
             (unless (eq shown-frame orig-frame)
               (setq modal-frame shown-frame
                     on-selection-change
-                    (lambda (_frame)
-                      (when (lispm-ui-form--modal-redirect-focus-p
-                             closing modal-frame orig-frame buffer modal-depth)
+                    (lambda (&optional _frame)
+                      ;; A nested dialog may redisplay before entering its
+                      ;; own recursive edit, at the same recursion depth.
+                      (when (and (eq lispm-ui-form--active-modal buffer)
+                                 (lispm-ui-form--modal-redirect-focus-p
+                                  closing modal-frame orig-frame buffer modal-depth))
                         (raise-frame modal-frame)
                         (select-frame-set-input-focus modal-frame)
                         (let ((root (frame-root-window modal-frame)))
                           (when (window-live-p root)
                             (select-window root))))))
               (add-hook 'delete-frame-functions on-delete-frame)
+              ;; Redisplay can be deferred past the next keystroke.  Put the
+              ;; form back in control as soon as a switch command finishes.
+              (add-hook 'post-command-hook on-selection-change -90)
               (add-hook 'window-selection-change-functions on-selection-change)))
           (with-current-buffer buffer
             (lispm-ui-form--first-field)
             (lispm-ui-form--keep-point)
+            (when select-initial (lispm-ui-form-select-field))
             (when lispm-ui-current-palette
               (lispm-ui-form--follow)))
           (lispm-ui-without-gui-action
@@ -564,6 +590,7 @@ cancelling.  Otherwise confirm before discarding modified user input."
       (setq closing t)
       (remove-hook 'delete-frame-functions on-delete-frame)
       (when on-selection-change
+        (remove-hook 'post-command-hook on-selection-change)
         (remove-hook 'window-selection-change-functions on-selection-change))
       (when (functionp cleanup)
         (ignore-errors (funcall cleanup)))
@@ -613,8 +640,9 @@ them.  Cancelling or closing the buffer signals `quit'."
                                        require-match validate choose-directory
                                        on-change)
   "Ask PROMPT in a modal `lispm-ui-form' dialog and return the string entered.
-INITIAL is the initial text in the field; DEFAULT is returned when the
-field is submitted empty.  PASSWORD masks the input as stars.  CHOICES,
+INITIAL is the initial text in the field.  Bind `lispm-ui-form-select-initial'
+to select it for replacement.  DEFAULT is returned when the field
+is submitted empty.  PASSWORD masks the input as stars.  CHOICES,
 a list of strings, offers a pop-up menu of presets above the field (or
 alone when REQUIRE-MATCH is non-nil).  VALIDATE, a function of the
 value returning an error string or nil, checks the value before
@@ -679,7 +707,7 @@ signals `quit'."
                   (lambda () (unless closing (funcall exit-with nil nil t)))
                   nil t))
       (unwind-protect
-          (lispm-ui-form--run-modal-buffer buffer)
+          (lispm-ui-form--run-modal-buffer buffer lispm-ui-form-select-initial)
         (setq closing t))
       (unless submitted
         (signal 'quit nil))

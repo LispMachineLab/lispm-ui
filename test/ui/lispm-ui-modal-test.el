@@ -413,6 +413,39 @@ the button ringed; a button's own keys press it."
         (should (eq (answer '(?\C-p ?\s)) 'save))
         (should (eq (answer '(S-iso-lefttab ?\s)) 'save))))))
 
+(ert-deftest lispm-ui-test-alert-nil-answers ()
+  "Nil-valued buttons remain individually focusable and clickable."
+  (lispm-ui-test--with-alert-keys
+    (let ((buttons '(("Cancel" nil cancel ?n) ("Skip" nil nil) ("Save" t default)))
+          (frame (selected-frame))
+          (win (selected-window))
+          (old (frame-parameter nil 'lispm-ui-popup-buttons)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'lispm-ui-alert-open)
+                     (lambda (_icon _message controls &optional _detail)
+                       ;; Draw a hit box for each button on a real frame.
+                       (set-frame-parameter
+                        frame 'lispm-ui-popup-buttons
+                        (cl-loop for (label value role) in controls for x from 1
+                                 collect (list label value role x 1 1)))
+                       frame)))
+            (cl-flet ((answer (events &optional given)
+                        (let ((unread-command-events (append events '(return))))
+                          (prog1 (lispm-ui-alert-default 'caution "Save?" (or given buttons))
+                            (should (equal unread-command-events '(return)))))))
+              (dolist (events '((escape) (7) (?n) (tab 32) (tab tab 32)))
+                (should-not (answer events)))
+              (should-not (answer (list (list 'down-mouse-1 (list win 1 '(1 . 1) 0))
+                                        (list 'mouse-1 (list win 1 '(1 . 1) 1)))))
+              ;; Dragging between two different nil-valued controls cancels
+              ;; the press.  Return should still activate the third button.
+              (should (answer (list (list 'down-mouse-1 (list win 1 '(1 . 1) 0))
+                                    (list 'mouse-1 (list win 1 '(2 . 1) 1))
+                                    'return)))
+              (should-not (answer '(return) '(("Cancel" back cancel) ("None" nil default))))
+              (should draws)))
+        (set-frame-parameter frame 'lispm-ui-popup-buttons old)))))
+
 (ert-deftest lispm-ui-test-alert-fallback-keys ()
   "An alert asked in the minibuffer has a letter for each button, typed
 without an input method: one of its label, else of its value's name,
@@ -512,8 +545,7 @@ beside the default button its ACTION names."
                                        :predicate nil :preview t)))))
 
 (ert-deftest lispm-ui-test-confirm-escape ()
-  "Escape never agrees to a question: its Cancel is worth something, as an
-alert taking a Cancel worth nil for none is dismissed by its default."
+  "Escape never agrees even with a legacy backend treating nil as no Cancel."
   (let* ((lispm-ui-alert-function
           (lambda (_icon _message buttons _detail)
             ;; Escape, as an alert with no Cancel is dismissed by its default.

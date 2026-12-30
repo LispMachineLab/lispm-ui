@@ -159,7 +159,7 @@ holding the keyboard."
       (setq y (+ y 16))))
   (pcase-dolist (`(,label ,value ,role ,x ,top ,width) (plist-get layout :buttons))
     (lispm-ui-svg-push-button svg x top palette label width
-                              :state (and (equal pressed value) 'pressed)
+                              :state (and pressed (equal pressed value) 'pressed)
                               :default (eq role 'default)
                               :focused (and focused (equal focused value)))))
 
@@ -276,7 +276,7 @@ FOCUSED are as `lispm-ui-draw-alert' takes them."
           (setq row (1+ row))))
       (pcase-dolist (`(,label ,value ,role ,left ,top ,_) (plist-get layout :buttons))
         (let ((button (lispm-ui-text-button
-                       (concat " " label " ") (and (equal pressed value) 'pressed) (eq role 'default))))
+                       (concat " " label " ") (and pressed (equal pressed value) 'pressed) (eq role 'default))))
           (when (and focused (equal focused value))
             (add-face-text-property 0 (length button) '(:underline t) t button))
           (put top left button))))
@@ -421,37 +421,50 @@ Where no popup can be drawn, see `lispm-ui-popup-available-p', it is
 asked in the minibuffer, a letter a button.  This is how
 `lispm-ui-alert' shows an alert, unless `lispm-ui-alert-function' says
 otherwise."
-  (let ((default (nth 1 (seq-find (lambda (button) (eq (nth 2 button) 'default)) buttons)))
-        (cancel (nth 1 (seq-find (lambda (button) (eq (nth 2 button) 'cancel)) buttons))))
-    (if (not (lispm-ui-popup-available-p))
-        (lispm-ui--alert-in-minibuffer message buttons detail cancel)
-      (let ((popup (lispm-ui-alert-open icon message buttons detail)))
-        (unwind-protect
-            (cl-flet ((draw-state (st)
-                        (lispm-ui-alert--draw
-                         popup icon message detail buttons
-                         (lispm-ui-alert--state-pressed st)
-                         (lispm-ui-alert--state-focused st))
-                        (redisplay t)))
-              (lispm-ui-modal-run
-               :frame popup
-               :initial (lispm-ui-alert--make-state)
-               :step (lambda (st event)
-                       (lispm-ui-alert--step
-                        st event buttons default cancel
-                        (lambda (ev) (lispm-ui-alert--button-at ev popup))))
-               :render #'draw-state
-               :effect (lambda (st action)
-                         (pcase action
-                           (`(:flash-press ,value)
-                            (lispm-ui-modal-flash
-                             'button
-                             (lambda ()
-                               (let ((flashed (lispm-ui-alert--copy-state st)))
-                                 (setf (lispm-ui-alert--state-pressed flashed) value)
-                                 (draw-state flashed))))
-                            (throw 'lispm-ui-modal-done value))))))
-          (lispm-ui-popup-dispose popup))))))
+  ;; An answer may be nil or shared by several buttons.  Give each
+  ;; control a distinct non-nil identity for focus, press and hit testing.
+  (let* ((controls (cl-loop for button in buttons for index from 0
+                            collect (cons (car button) (cons index (cddr button)))))
+         (by-role (lambda (role)
+                    (cadr (seq-find (lambda (button) (eq (nth 2 button) role)) controls))))
+         (default (funcall by-role 'default))
+         (cancel (funcall by-role 'cancel)))
+    (if (lispm-ui-popup-available-p)
+        (when-let* ((index (lispm-ui-alert--run icon message controls detail default cancel)))
+          (cadr (nth index buttons)))
+      (lispm-ui--alert-in-minibuffer message buttons detail
+                                     (and cancel (cadr (nth cancel buttons)))))))
+
+(defun lispm-ui-alert--run (icon message buttons detail default cancel)
+  "Read a popup with ICON, MESSAGE, indexed BUTTONS and DETAIL.
+DEFAULT and CANCEL are button indices or nil when their role is absent."
+  (let ((popup (lispm-ui-alert-open icon message buttons detail)))
+    (unwind-protect
+        (cl-flet ((draw-state (st)
+                    (lispm-ui-alert--draw
+                     popup icon message detail buttons
+                     (lispm-ui-alert--state-pressed st)
+                     (lispm-ui-alert--state-focused st))
+                    (redisplay t)))
+          (lispm-ui-modal-run
+           :frame popup
+           :initial (lispm-ui-alert--make-state)
+           :step (lambda (st event)
+                   (lispm-ui-alert--step
+                    st event buttons default cancel
+                    (lambda (ev) (lispm-ui-alert--button-at ev popup))))
+           :render #'draw-state
+           :effect (lambda (st action)
+                     (pcase action
+                       (`(:flash-press ,value)
+                        (lispm-ui-modal-flash
+                         'button
+                         (lambda ()
+                           (let ((flashed (lispm-ui-alert--copy-state st)))
+                             (setf (lispm-ui-alert--state-pressed flashed) value)
+                             (draw-state flashed))))
+                        (throw 'lispm-ui-modal-done value))))))
+      (lispm-ui-popup-dispose popup))))
 
 (provide 'lispm-ui-alert)
 ;;; lispm-ui-alert.el ends here

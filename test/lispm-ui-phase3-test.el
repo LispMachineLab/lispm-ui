@@ -371,11 +371,12 @@
 
 (ert-deftest lispm-ui-phase3-scroll-list-preserves-following-fields-and-overlay ()
   "Updating `scroll-list' candidates keeps subsequent fields intact and bounded."
-  (let ((buf (lispm-ui-form
-              "Scroll List Following Field"
-              '((models :type scroll-list :label "Other models"
-                        :candidates ("m1") :value nil)
-                (max-tokens :type text :label "Max tokens" :value "4096")))))
+  (let* ((lispm-ui-language "en-US")
+         (buf (lispm-ui-form
+               "Scroll List Following Field"
+               '((models :type scroll-list :label "Other models"
+                         :candidates ("m1") :value nil)
+                 (max-tokens :type text :label "Max tokens" :value "4096")))))
     (unwind-protect
         (with-current-buffer buf
           (lispm-ui-form-set-candidates 'models '("m1" "m2" "m3"))

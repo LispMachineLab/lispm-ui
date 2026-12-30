@@ -511,12 +511,19 @@ a cancelled press nor a drag invokes this function.")
 (defun lispm-ui-menu--drain-outside-drag ()
   "Consume the rest of an outside press and return its click, if any."
   (when (not noninteractive)
-    (let (next)
+    (let ((touch lispm-ui-modal--active-touch) next)
       (while (progn
                (setq next (lispm-ui-modal-read))
                (or (mouse-movement-p next) (memq next lispm-ui-modal-areas))))
       (cond ((lispm-ui-modal-mouse-up-p next)
-             (unless (memq 'drag (event-modifiers next)) next))
+             ;; Touch drags end as plain mouse-1, even after going away
+             ;; and back.  Only stationary releases record a tap.
+             (when (and (not (memq 'drag (event-modifiers next)))
+                        (or (not touch)
+                            (eq (car next) 'lispm-ui-touch-double-tap)
+                            (and (null lispm-ui-modal--active-touch)
+                                 lispm-ui-modal--last-tap)))
+               next))
             ((or (null next) (lispm-ui-modal-cancel-p next)
                  (eq next 'lispm-ui-touch-cancel)) nil)
             (t (push next unread-command-events) nil)))))

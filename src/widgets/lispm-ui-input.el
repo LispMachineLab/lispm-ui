@@ -355,7 +355,7 @@
                             'keymap map
                             'rear-nonsticky t
                             'read-only nil))
-        (let ((ov (make-overlay beg (point) nil nil t)))
+        (let ((ov (make-overlay beg (point) nil nil nil)))
           (setf (lispm-ui-input-beg-marker input) beg
                 (lispm-ui-input-end-marker input) end
                 (lispm-ui-input-overlay input) ov)

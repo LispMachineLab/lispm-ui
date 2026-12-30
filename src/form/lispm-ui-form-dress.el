@@ -338,15 +338,20 @@ returns a function of no arguments that closes it when the prompt ends.")
           (min (max 6 (+ rows 2))
                (max 6 (- (frame-height parent) 2))))))
 
+(defun lispm-ui-form--root-frame (frame)
+  "Return the outermost ancestor of FRAME, including on Emacs 30."
+  (let (parent)
+    (while (setq parent (frame-parent frame))
+      (setq frame parent)))
+  frame)
+
 (defun lispm-ui-form--modal-show-default (buffer)
   "Show modal form BUFFER in a child frame or window; return a cleanup function."
   (if (and (not noninteractive)
            (or (and (display-graphic-p) (not (lispm-ui-tty-p)))
                (and (not (display-graphic-p)) (featurep 'tty-child-frames))))
       (let* ((prev-frame (selected-frame))
-             (parent prev-frame))
-        (while (frame-parent parent)
-          (setq parent (frame-parent parent)))
+             (parent (lispm-ui-form--root-frame prev-frame)))
         (let* ((tty (lispm-ui-tty-p parent))
                (tty-dims (and tty (lispm-ui-form--modal-tty-dimensions buffer parent)))
                (geom (unless tty (lispm-ui-form-geometry buffer)))
@@ -524,7 +529,8 @@ Leave child controls, nested prompts and unrelated top-level frames alone."
          (and (not (eq other modal-frame))
               (or (eq other orig-frame)
                   ;; Window decorations may add an extra parent frame.
-                  (and (eq (frame-root-frame modal-frame) (frame-root-frame other))
+                  (and (eq (lispm-ui-form--root-frame modal-frame)
+                           (lispm-ui-form--root-frame other))
                        (not (frame-ancestor-p modal-frame other))))))))
 
 (defun lispm-ui-form--make-modal-exiter (depth on-done)

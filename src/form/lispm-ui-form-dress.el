@@ -40,6 +40,7 @@
 (require 'lispm-ui-base)
 (require 'lispm-ui-i18n)
 (require 'lispm-ui-palette)
+(require 'lispm-ui-tokens)
 (require 'lispm-ui-draw)
 (require 'lispm-ui-controls)
 (require 'lispm-ui-ask)
@@ -160,11 +161,13 @@ stand on.  On a text terminal they are drawn in lines of text."
       ('bottom (lispm-ui-group-edge (car args) nil t))
       ('side (if (lispm-ui-tty-p)
                  (lispm-ui-group-side 1)
-               (let ((palette lispm-ui-current-palette))
-                 (concat (propertize " " 'display '(space :width (1))
-                                     'face `(:background ,(lispm-ui-grey palette #x88)))
-                         (propertize " " 'display '(space :width (1))
-                                     'face `(:background ,(lispm-ui-grey palette #xFF))))))))))
+               ;; Emacs displays adjacent eq replacements only once.
+               ;; The byte compiler can pool quoted space specs.
+               (cl-flet ((stroke (shade)
+                           (propertize " " 'display (list 'space :width '(1))
+                                       'face `(:background ,(lispm-ui-grey
+                                                             lispm-ui-current-palette shade)))))
+                 (concat (stroke #x88) (stroke #xFF))))))))
 
 (defun lispm-ui-form--control-at (position)
   "The control of the form at POSITION drawn as an image, as (START END
@@ -236,7 +239,11 @@ palette, or on a text terminal, the faces are left as they are."
   (mapc #'face-remap-remove-relative lispm-ui-form--remaps)
   (setq lispm-ui-form--remaps
         (when (and lispm-ui-current-palette (not (lispm-ui-tty-p)))
-          (let ((content (lispm-ui-color :content)))
+          (let* ((content (lispm-ui-color :content))
+                 (muted (lispm-ui-color :muted))
+                 ;; A theme may reserve its muted colour for disabled items.
+                 (help (lispm-ui-wcag-legible (lispm-ui-color :chrome)
+                                              muted (or (lispm-ui-color :dim) muted))))
             (list (face-remap-add-relative 'default 'lispm-ui-list
                                            `(:background ,(lispm-ui-color :chrome)))
                   (face-remap-add-relative 'widget-field 'lispm-ui-field)
@@ -246,7 +253,7 @@ palette, or on a text terminal, the faces are left as they are."
                                            `(:background ,(lispm-ui-grey lispm-ui-current-palette #x88)))
                   (face-remap-add-relative 'lispm-ui-form-text-area `(:background ,content))
                   (face-remap-add-relative 'lispm-ui-form-help 'lispm-ui-small
-                                           `(:foreground ,(lispm-ui-color :muted)))
+                                           `(:foreground ,help))
                   (face-remap-add-relative 'lispm-ui-form-title 'lispm-ui-title))))))
 
 (defun lispm-ui-form--text-areas ()

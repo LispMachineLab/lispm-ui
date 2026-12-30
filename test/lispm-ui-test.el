@@ -855,6 +855,41 @@ action called."
       (should (equal (get-text-property (point-min) 'display)
                      (get-text-property (point-min) 'lispm-ui-plain))))))
 
+(ert-deftest lispm-ui-test-push-replaced-button ()
+  "A refresh during a press cannot repaint or run a replacement button."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let* ((pos (list (selected-window) 1 '(10 . 5) 0))
+             (last-input-event (list 'down-mouse-1 pos))
+             called)
+        (insert-text-button " " 'display "One" 'lispm-ui-pressed "Down"
+                            'action (lambda (_) (setq called 'one)))
+        (cl-letf (((symbol-function 'lispm-ui-modal-read)
+                   (lambda ()
+                     (erase-buffer)
+                     (insert-text-button " " 'display "Two" 'lispm-ui-pressed "Down"
+                                         'action (lambda (_) (setq called 'two)))
+                     (list 'mouse-1 pos))))
+          (lispm-ui-push 1))
+        (should-not called)
+        (should (equal (get-text-property 1 'display) "Two"))))))
+
+(ert-deftest lispm-ui-test-push-moved-button ()
+  "Restore the shifted button after an edit during a keyboard press."
+  (with-temp-buffer
+    (let ((last-input-event ?\r) called)
+      (insert-text-button " " 'display "One" 'lispm-ui-pressed "Down"
+                          'action (lambda (_) (setq called t)))
+      (cl-letf (((symbol-function 'sit-for)
+                 (lambda (_)
+                   (goto-char (point-min))
+                   (insert "x"))))
+        (lispm-ui-push 1))
+      (should-not called)
+      (should-not (get-text-property 1 'display))
+      (should (equal (get-text-property 2 'display) "One")))))
+
 (ert-deftest lispm-ui-test-press-target-and-hold ()
   "A bar button held with `lispm-ui-press' sets `lispm-ui-pressed' on its
 window while the mouse stays over it, ignores `switch-frame', area
@@ -2967,6 +3002,28 @@ boxes lines, and its faces its own."
         (lispm-ui-form--faces)
         (should-not face-remapping-alist)))))
 
+(ert-deftest lispm-ui-test-form-group-side-is-two-distinct-rules ()
+  "Two adjacent strokes must not share a single display replacement."
+  (let ((lispm-ui-current-palette (apply #'lispm-ui-derive-palette lispm-ui-golden--classic)))
+    (cl-letf (((symbol-function 'lispm-ui-tty-p) #'ignore))
+      (let ((side (lispm-ui-form-group 'side)))
+        (should (= (length side) 2))
+        (should-not (eq (get-text-property 0 'display side)
+                        (get-text-property 1 'display side)))))))
+
+(ert-deftest lispm-ui-test-form-help-uses-legible-secondary-text ()
+  "Help text should stay readable on light and dark chrome."
+  (dolist (pair '(("#DDDDDD" "#555555") ("#242424" "#999999")))
+    (with-temp-buffer
+      (let ((lispm-ui-current-palette
+             (list :chrome (car pair) :content "#ffffff" :light "#ffffff"
+                   :text "#000000" :outline "#000000" :dim "#555555" :muted "#999999")))
+        (cl-letf (((symbol-function 'lispm-ui-tty-p) #'ignore))
+          (lispm-ui-form--faces)
+          (should (equal (lispm-ui--face-attribute
+                          (cadr (assq 'lispm-ui-form-help face-remapping-alist)) :foreground)
+                         (cadr pair))))))))
+
 (ert-deftest lispm-ui-test-form-dressed-elsewhere ()
   "A form an application draws with Emacs's widgets itself is dressed as
 LispM UI's are once it calls `lispm-ui-form-dress', its controls found
@@ -3541,6 +3598,78 @@ holds no longer.  Run with `make i18n'."
         (should (= (dom-attr svg 'width) 80))
         (should (= (dom-attr svg 'height) 24))))
     (should (equal (lispm-ui-tabs nil 100) ""))))
+
+(ert-deftest lispm-ui-test-visual-controls-popup-focus ()
+  "A PC pop-up rings the label area, clear of the divider and arrows."
+  (dolist (look '(win3 os2))
+    (let* ((lispm-ui-look look)
+           (palette (lispm-ui-look-palette look))
+           (ink (plist-get palette :text)))
+      (dolist (width '(80 120 160 200))
+        (should (equal (lispm-ui-test--size (lispm-ui-draw-popup-button
+                                             palette "Auto" width :focused t))
+                       (cons width lispm-ui-button-height)))
+        (cl-flet ((draw (state focused)
+                    (lispm-ui-draw-popup-button palette "Auto" width
+                                                :pad 2 :state state :focused focused)))
+          (let* ((plain (draw nil nil))
+                 (focused (draw nil t))
+                 (pressed (draw 'pressed nil))
+                 (disabled (draw 'disabled nil)))
+            (dolist (svg (list focused pressed disabled))
+              (should (equal (lispm-ui-test--size svg) (lispm-ui-test--size plain))))
+            (should (equal disabled (draw 'disabled t)))
+            (should (equal (dom-attr (car (last (dom-by-tag pressed 'text))) 'fill) ink))
+            (let ((y (+ 6 (lispm-ui-look-metric :button-focus))))
+              (dolist (x (list 8 (- width 23)))
+                (should (equal (lispm-ui-test--pixel focused x y) ink))
+                (should-not (equal (lispm-ui-test--pixel plain x y) ink))))
+            (dotimes (dx 22)
+              (let ((x (+ width -20 dx)))
+                (should (equal (lispm-ui-test--pixel focused x 10)
+                               (lispm-ui-test--pixel plain x 10)))))))))))
+
+(ert-deftest lispm-ui-test-visual-controls-win3-tab-selection-and-focus ()
+  "The selected tab stays open into the pane after keyboard focus moves."
+  (let* ((lispm-ui-look 'win3)
+         (palette (lispm-ui-look-palette 'win3)))
+    (dolist (front '(t nil))
+      (let ((plain (lispm-ui-draw-tab palette "Files" 96 :front front))
+            (focus (lispm-ui-draw-tab palette "Files" 96 :front front :focused t)))
+        (dolist (svg (list plain focus))
+          (should (equal (lispm-ui-test--size svg) '(96 . 24)))
+          (should (equal (lispm-ui-test--pixel svg 10 10)
+                         (plist-get palette (if front :content :chrome)))))
+        (should (equal (lispm-ui-test--pixel focus 4 10) (plist-get palette :text)))
+        (should-not (equal (lispm-ui-test--pixel plain 4 10)
+                           (lispm-ui-test--pixel focus 4 10)))))))
+
+(ert-deftest lispm-ui-test-visual-controls-win3-short-scroll-bars ()
+  "A short bar keeps separate arrows, thumb and travel for overflow."
+  (let* ((lispm-ui-look 'win3)
+         (palette (lispm-ui-look-palette 'win3)))
+    (dolist (height '(24 32 48 64 65 200))
+      (let* ((layout (lispm-ui-scroll-layout height))
+             (arrow (plist-get layout :arrow))
+             (down (plist-get layout :down))
+             (first (lispm-ui-scroll-thumb height 0 100 0 1000))
+             (last (lispm-ui-scroll-thumb height 900 1000 0 1000))
+             (live (lispm-ui-draw-scroll-bar palette height first t))
+             (full (lispm-ui-draw-scroll-bar palette height nil t)))
+        (should-not (lispm-ui-scroll-thumb height 0 100 0 100))
+        (should (equal full (lispm-ui-draw-scroll-bar palette height first nil)))
+        (should (equal (lispm-ui-test--size live) (cons 16 height)))
+        (should (= (plist-get layout :up) 0))
+        (should (= (+ down arrow) height))
+        (should (< arrow down))
+        (should (and first last (< (car first) (car last))))
+        (should (= arrow (car first)))
+        (should (= (+ (car last) (cdr last)) down))
+        (when (>= height 64) (should (= (cdr first) lispm-ui-scroll-width)))
+        (dolist (y (list (/ arrow 2) (+ down (/ arrow 2))))
+          (should (equal (lispm-ui-test--pixel live 7 y) (plist-get palette :outline)))
+          (should-not (equal (lispm-ui-test--pixel full 7 y)
+                             (lispm-ui-test--pixel live 7 y))))))))
 
 (ert-deftest lispm-ui-test-file-dialog-directory-only ()
   "When `:predicate' is `file-directory-p', the file dialog chooses the

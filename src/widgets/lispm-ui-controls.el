@@ -369,17 +369,25 @@ them, for a menu that opens about its current item."
   (svg-polygon svg (list (cons (+ x 2) (+ y 11)) (cons (+ x 10) (+ y 11)) (cons (+ x 6) (+ y 15)))
                :fill color))
 
+(cl-defgeneric lispm-ui-svg-popup-frame (svg x y palette width state focused)
+  "Draw the frame of a pop-up menu at X, Y on SVG and return its colours.
+The frame is WIDTH pixels wide in PALETTE.  STATE and FOCUSED are as
+in `lispm-ui-draw-popup-button'.  The returned :label and :shade colour
+the menu's label, arrows and divider."
+  (lispm-ui-svg-push-button svg x y palette "" width :state state :focused focused)
+  (lispm-ui-push-button-colors palette state))
+
 (cl-defun lispm-ui-draw-popup-button (palette label width &key state focused (pad 0))
   "Return an SVG of a pop-up menu WIDTH pixels wide showing LABEL, in PALETTE.
 It is a push button, as the look draws one, with LABEL on its left and
 the menu's arrows on its right, past a line.  STATE is nil, `pressed' or
 `disabled'; FOCUSED rings it in the focus colour; PAD is the room left
 about it, raised to what the ring needs."
-  (let* ((pad (max pad (if focused 2 0)))
+  (let* ((outset (or (lispm-ui-look-metric :popup-focus-outset) 2))
+         (pad (max pad (if focused outset 0)))
          (h lispm-ui-button-height)
          (svg (svg-create (+ width (* 2 pad)) (+ h (* 2 pad))))
-         (colors (lispm-ui-push-button-colors palette state)))
-    (lispm-ui-svg-push-button svg pad pad palette "" width :state state :focused focused)
+         (colors (lispm-ui-svg-popup-frame svg pad pad palette width state focused)))
     (lispm-ui-svg-label svg label (+ pad 10) (+ pad 14) (plist-get colors :label)
                         (lispm-ui-svg-font) "start")
     (svg-line svg (+ pad width -21.5) (+ pad 4) (+ pad width -21.5) (+ pad h -4)
@@ -792,52 +800,70 @@ control, COMMAND is called with no arguments in POSITION's window."
   "Draw the push button at POSITION pushed in, until it is let go.
 From the mouse, it is let go when the button rises, and pressed only if
 it rises over the push button, as on Mac OS 9; from the keyboard, it
-blinks.  Return non-nil when the button was pressed."
+blinks.  Cancel if a redraw replaces the button before release."
   (let ((buffer (current-buffer))
+        (button (get-text-property position 'button))
+        (anchor (copy-marker position t))
+        (window (and (mouse-event-p last-input-event)
+                     (posn-window (event-start last-input-event))))
         (pressed (get-text-property position 'lispm-ui-pressed))
         (shown (get-text-property position 'display)))
-    (if (not (mouse-event-p last-input-event))
-        (unwind-protect
-            (progn
-              (lispm-ui--swap-image position pressed)
-              (redisplay t)
-              (sit-for (alist-get 'button lispm-ui-modal-flashes))
-              t)
-          (when (buffer-live-p buffer)
-            (with-current-buffer buffer
-              (lispm-ui--swap-image position shown))))
-      (let ((window (posn-window (event-start last-input-event))))
-        (lispm-ui-modal-hold
-         (lambda (event)
-           (let ((end (event-end event)))
-             (and (eq (posn-window end) window)
-                  (eql (posn-point end) position))))
-         (lambda (in)
-           (when (buffer-live-p buffer)
-             (with-current-buffer buffer
-               (lispm-ui--swap-image position (if in pressed shown))))
-           (redisplay t)))))))
+    ;; A text button has its own `button' property.  Track its position
+    ;; for cleanup, but never activate another button at the original spot.
+    (cl-labels ((same-button ()
+                  (and (eq (current-buffer) buffer)
+                       (<= (point-min) anchor) (< anchor (point-max))
+                       (eq button (get-text-property anchor 'button))))
+                (draw (in)
+                  (when (buffer-live-p buffer)
+                    (with-current-buffer buffer
+                      (when (same-button)
+                        (lispm-ui--swap-image (marker-position anchor) (if in pressed shown)))))
+                  (redisplay t)))
+      (unwind-protect
+          (and (if window
+                   (lispm-ui-modal-hold
+                    (lambda (event)
+                      (let ((end (event-end event)))
+                        (and (eq (posn-window end) window)
+                             (eql (posn-point end) position))))
+                    #'draw)
+                 (unwind-protect
+                     (progn
+                       (draw t)
+                       (sit-for (alist-get 'button lispm-ui-modal-flashes))
+                       t)
+                   (draw nil)))
+               (or (not window)
+                   (and (window-live-p window) (eq (window-buffer window) buffer)))
+               (eql (marker-position anchor) position)
+               (same-button))
+        (set-marker anchor nil)))))
 
 (defun lispm-ui-push (&optional position)
   "Press the push button at POSITION, by default point's, as Return and
 Space do, or as a press of the mouse does; other buttons are pushed as
 `push-button' pushes them."
   (interactive)
-  (let ((position (or position (point))))
+  (let ((position (if (markerp position) (marker-position position) (or position (point)))))
     (if (and (get-text-property position 'lispm-ui-pressed)
              (not (lispm-ui--press-at position)))
         nil
       (push-button position))))
 
-(defun lispm-ui--mouse-push (event)
-  "Press the push button EVENT went down on, see `lispm-ui-push'."
+(defun lispm-ui-mouse-push (event)
+  "Press the button EVENT went down on, cancelling if it is replaced."
   (interactive "e")
   (let* ((position (event-start event))
          (win (posn-window position))
          (pt (posn-point position)))
     (when (and (window-live-p win) (integerp pt))
       (select-window win)
-      (lispm-ui-push pt))))
+      (when (and (<= (point-min) pt) (< pt (point-max)))
+        (let ((last-input-event event))
+          (lispm-ui-push pt))))))
+
+(defalias 'lispm-ui--mouse-push #'lispm-ui-mouse-push)
 
 (defvar-keymap lispm-ui-control-button-map
   :doc "Keymap of interactive buffer controls (radio buttons and check boxes)."
@@ -849,7 +875,7 @@ Space do, or as a press of the mouse does; other buttons are pushed as
   :parent button-map
   "RET" #'lispm-ui-push
   "SPC" #'lispm-ui-push
-  "<down-mouse-1>" #'lispm-ui--mouse-push
+  "<down-mouse-1>" #'lispm-ui-mouse-push
   "<mouse-1>" #'ignore
   "<drag-mouse-1>" #'ignore)
 

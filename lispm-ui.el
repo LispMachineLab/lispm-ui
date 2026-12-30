@@ -216,6 +216,8 @@
 (require 'lispm-ui-look-pc)
 (require 'lispm-ui-look-genera)
 (require 'lispm-ui-look-glow)
+(require 'lispm-ui-file-dialog-model)
+(require 'lispm-ui-file-dialog-view)
 (require 'lispm-ui-file-dialog)
 (require 'lispm-ui-form-widgets)
 (require 'lispm-ui-form-dress)

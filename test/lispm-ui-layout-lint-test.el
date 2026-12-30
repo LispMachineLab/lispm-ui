@@ -14,6 +14,7 @@
 ;;    `lispm-ui.el' (symbol, library name, interactive flag, and macro flag).
 ;; 3. Verify every standalone example loads via bare `emacs -Q -L .' without
 ;;    any extra `-L src/*' flags.
+;; 4. Keep each source file, including tests and examples, within 1,000 lines.
 
 ;;; Code:
 
@@ -68,6 +69,25 @@
                (is-macro (equal type-arg '(quote macro))))
           (push (list sym lib interactive is-macro) entries))))
     (sort entries (lambda (a b) (string< (symbol-name (car a)) (symbol-name (car b)))))))
+
+(ert-deftest lispm-ui-layout-lint-source-file-length ()
+  "Keep repository code files at or below 1,000 physical lines."
+  (let ((repo lispm-ui-layout-lint--repo)
+        (source (rx (or (seq string-start "Makefile")
+                        (seq "." (or "el" "c" "h" "sh" "py" "yml" "yaml")))
+                    string-end))
+        oversized)
+    (dolist (file (directory-files-recursively
+                   repo source nil
+                   (lambda (dir)
+                     (not (member (file-name-nondirectory dir)
+                                  '(".git" ".deps" "gallery"))))))
+      (with-temp-buffer
+        (insert-file-contents file)
+        (let ((lines (count-lines (point-min) (point-max))))
+          (when (> lines 1000)
+            (push (cons (file-relative-name file repo) lines) oversized)))))
+    (should-not oversized)))
 
 (ert-deftest lispm-ui-layout-lint-directory-and-package-vc ()
   "Root holds only `lispm-ui.el', `src/' has no loose `.el', and `package-vc' picks root."

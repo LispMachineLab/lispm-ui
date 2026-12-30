@@ -626,8 +626,13 @@ When FOCUSED, ring the label area at LISPM-UI-LOOK's focus inset."
 
 (cl-defmethod lispm-ui-scroll-layout (height &context (lispm-ui-look (eql win3)))
   "Lay out a Windows scroll bar of HEIGHT pixels.
-With LISPM-UI-LOOK set to Windows, keep at least a third for the track."
-  (lispm-ui-pc--scroll-layout height (min lispm-ui-pc-scroll-button (/ height 3))))
+Keep at least a third for the track.  An arrow needs two rows to
+show direction and four for its bevel.  If it cannot fit, the track
+fills the bar inside its outline and both arrow targets disappear."
+  (let ((arrow (min lispm-ui-pc-scroll-button (/ height 3))))
+    (if (>= arrow 6)
+        (lispm-ui-pc--scroll-layout height arrow)
+      (list :track 1 :track-length (max 0 (- height 2)) :up 0 :down height :arrow 0))))
 
 (cl-defmethod lispm-ui-scroll-thumb (height start end min max
                                             &context (lispm-ui-look (eql win3)))
@@ -640,7 +645,7 @@ to leave half of the track available for dragging."
          (size (- max min))
          (shown (- end start))
          (length (min lispm-ui-scroll-width (/ track 2))))
-    (when (and (> size 0) (> length 0) (or (> start min) (< end max)))
+    (when (and (> size 0) (>= length 3) (or (> start min) (< end max)))
       (let ((fraction (/ (float (- start min)) (max 1 (- size shown)))))
         (cons (+ (plist-get layout :track) (round (* (- track length) (min 1.0 fraction))))
               length)))))
@@ -664,8 +669,9 @@ Use PALETTE to colour the arrow pointing in DIRECTION, dim unless ENABLED."
          (live (and active thumb)))
     (lispm-ui-svg-paint svg 0 0 w height (plist-get palette :chrome))
     (lispm-ui-svg-outline svg 0 0 w height (plist-get palette :outline))
-    (lispm-ui-pc--win3-scroll-button svg (plist-get layout :up) arrow palette 'up live)
-    (lispm-ui-pc--win3-scroll-button svg (plist-get layout :down) arrow palette 'down live)
+    (when (> arrow 0)
+      (lispm-ui-pc--win3-scroll-button svg (plist-get layout :up) arrow palette 'up live)
+      (lispm-ui-pc--win3-scroll-button svg (plist-get layout :down) arrow palette 'down live))
     (when live
       (lispm-ui-pc-svg-bevel svg 0 (car thumb) w (cdr thumb) palette :raised))
     svg))

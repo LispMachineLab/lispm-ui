@@ -501,6 +501,11 @@ Nothing is run; nil means the menu was cancelled, or had no items."
 
 (defalias 'lispm-ui-menu--coalesce-mouse-move #'lispm-ui-modal-coalesce-mouse-move)
 
+(defvar lispm-ui-menu-outside-context-function nil
+  "Optional handler for a fresh secondary press outside the open menus.
+The handler receives the down event.  Save it and open the new menu
+after the old one has unwound.  The release belongs to the new press.")
+
 (defvar lispm-ui-menu-outside-click-function nil
   "Function of DOWN and UP called when an outside click dismisses a menu.
 Bind this around a menu whose opener can handle a second click, for
@@ -633,6 +638,14 @@ without entering it."
                 (when-let* ((level (under event)))
                   (setq focus level)
                   (highlight level (lispm-ui-menu--level-index event level))))
+               ;; Ignore the release of the opening context click.  A
+               ;; fresh press outside any level invalidates the old target.
+               ((and (consp event) (eq (event-basic-type event) 'mouse-3)
+                     (memq 'down (event-modifiers event)))
+                (unless (under event)
+                  (when lispm-ui-menu-outside-context-function
+                    (funcall lispm-ui-menu-outside-context-function event))
+                  (throw 'done nil)))
                ((lispm-ui-modal-mouse-down-p event)
                 (unless (under event)
                   (when-let* ((release (lispm-ui-menu--drain-outside-drag))
@@ -657,6 +670,7 @@ A menu the action pops up is its own, not a step of a menu bar walk."
   (when-let* ((action (and item (plist-get item :action))))
     (let ((lispm-ui-menu-bar-step nil)
           (lispm-ui-menu-outside-click-function nil)
+          (lispm-ui-menu-outside-context-function nil)
           (lispm-ui-menu-small nil)
           (lispm-ui-menu-parent nil)
           (lispm-ui-in-gui-action t))

@@ -257,9 +257,9 @@ TAB and S-TAB go from field to field, \\[lispm-ui-form-submit] submits it,
 \\[lispm-ui-form-cancel] cancels it.
 
 \\{lispm-ui-form-mode-map}"
-  (setq-local truncate-lines nil)
-  (setq-local word-wrap t)
-  (setq-local display-line-numbers nil)
+  (setq-local truncate-lines nil word-wrap t
+              display-line-numbers nil text-conversion-style nil
+              touch-screen-keyboard-function #'lispm-ui-form--keyboard-at-point-p)
   (when (bound-and-true-p display-line-numbers-mode)
     (display-line-numbers-mode -1))
   (setq-local fringe-indicator-alist

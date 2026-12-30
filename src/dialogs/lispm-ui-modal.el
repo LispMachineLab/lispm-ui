@@ -42,17 +42,257 @@
 (require 'seq)
 (require 'lispm-ui-frp)
 
+(defvar touch-screen-current-tool)
+(defvar touch-screen-current-timer)
+(defvar text-conversion-style)
+(defvar overriding-text-conversion-style)
+(declare-function set-text-conversion-style "textconv.c" (style &optional inhibit-reset))
+
+(defvar lispm-ui-modal--active-touch nil
+  "Touchpoint ID currently tracked by an active modal event loop, or nil.")
+
+(defvar lispm-ui-modal--active-touch-frame nil
+  "Frame owning the currently tracked touchpoint, or nil.")
+
+(defvar lispm-ui-modal--active-touch-start nil
+  "Starting `(WINDOW X Y)' of the currently tracked touchpoint, or nil.")
+
+(defvar lispm-ui-modal--active-touch-double nil
+  "First tap position list when the current touch began as a double tap.")
+
+(defvar lispm-ui-modal--last-tap nil
+  "Last completed stationary tap `(TIME WINDOW POINT X Y)' for double-tap.")
+
+(defvar lispm-ui-modal--raw-depth 0
+  "Dynamic nesting depth of `lispm-ui-modal-with-raw-input'.")
+
+(defvar lispm-ui-modal--saved-text-conversion nil
+  "Saved `(BUFFER . STYLE)' when `lispm-ui-modal-with-raw-input' disabled IME.")
+
+(defvar lispm-ui-modal--hold-consumed-release nil
+  "Non-nil when the most recent `lispm-ui-modal-hold' exited via pointer release.")
+
+(defun lispm-ui-modal--posn-frame (posn)
+  "Return the frame associated with position list POSN, or nil."
+  (let ((w (and (consp posn) (posn-window posn))))
+    (cond ((windowp w) (window-frame w))
+          ((framep w) w))))
+
+(defun lispm-ui-modal-reset-double-tap ()
+  "Invalidate any pending or in-progress touch double-tap candidate."
+  (setq lispm-ui-modal--last-tap nil
+        lispm-ui-modal--active-touch-double nil))
+
+(defun lispm-ui-modal--clear-touch-screen-tool ()
+  "Clear modal and Emacs touch-screen tracking state after a touch ends."
+  (setq lispm-ui-modal--active-touch nil
+        lispm-ui-modal--active-touch-frame nil
+        lispm-ui-modal--active-touch-start nil
+        lispm-ui-modal--active-touch-double nil)
+  (when (and (boundp 'touch-screen-current-timer)
+             (timerp touch-screen-current-timer))
+    (cancel-timer touch-screen-current-timer)
+    (setq touch-screen-current-timer nil))
+  (when (boundp 'touch-screen-current-tool)
+    (setq touch-screen-current-tool nil)))
+
+(defun lispm-ui-modal--tracked-touch-id ()
+  "Return the currently tracked touchpoint ID, or nil when none is active."
+  (or lispm-ui-modal--active-touch
+      (and (boundp 'touch-screen-current-tool)
+           (car-safe touch-screen-current-tool))))
+
+(defun lispm-ui-modal--tap-fuzz ()
+  "Return pixel tolerance for stationary touch taps and double taps."
+  (if (numberp double-click-fuzz) double-click-fuzz 3))
+
+(defun lispm-ui-modal--stationary-tap-p (posn)
+  "Return non-nil when POSN stayed within tap fuzz of the touch start."
+  (when-let* ((start lispm-ui-modal--active-touch-start)
+              (xy (posn-x-y posn))
+              (fuzz (lispm-ui-modal--tap-fuzz)))
+    (pcase-let ((`(,swin ,sx ,sy) start))
+      (and (eq (posn-window posn) swin)
+           (<= (abs (- (car xy) sx)) fuzz)
+           (<= (abs (- (cdr xy) sy)) fuzz)))))
+
+(defun lispm-ui-modal--posn-time (posn)
+  "Return event time in seconds for POSN using `posn-timestamp' or `float-time'."
+  (let ((ts (posn-timestamp posn)))
+    (if (and (numberp ts) (> ts 0))
+        (/ ts 1000.0)
+      (float-time))))
+
+(defun lispm-ui-modal--double-tap-p (posn now)
+  "Return the first tap position when POSN at NOW continues the prior tap."
+  (when-let* ((double-click-time)
+              (prev lispm-ui-modal--last-tap)
+              (xy (posn-x-y posn))
+              (fuzz (lispm-ui-modal--tap-fuzz)))
+    (pcase-let ((`(,pt ,pwin ,ppoint ,px ,py ,pposn) prev))
+      (when (and (eq (posn-window posn) pwin)
+                 (or (null ppoint) (eql (posn-point posn) ppoint))
+                 (or (eq double-click-time t)
+                     (and (numberp double-click-time)
+                          (<= (- now pt) (/ double-click-time 1000.0))))
+                 (<= (abs (- (car xy) px)) fuzz)
+                 (<= (abs (- (cdr xy) py)) fuzz))
+        pposn))))
+
+(defun lispm-ui-modal--normalize-touch-event (event)
+  "Translate a raw `touchscreen-*' EVENT into the corresponding mouse event.
+Return a synthetic `down-mouse-1', `mouse-movement', `mouse-1',
+`lispm-ui-touch-double-tap', or `lispm-ui-touch-cancel' event for the
+tracked touchpoint, nil for ignored secondary touchpoints, or EVENT
+unchanged otherwise."
+  (pcase (car-safe event)
+    ('touchscreen-begin
+     (pcase-let ((`(,id . ,posn) (cadr event))
+                 (active (lispm-ui-modal--tracked-touch-id)))
+       (cond
+        ((eql id active)
+         (push event unread-command-events)
+         (lispm-ui-modal--clear-touch-screen-tool)
+         (setq lispm-ui-modal--last-tap nil)
+         'lispm-ui-touch-cancel)
+        ((null active)
+         (let* ((now (lispm-ui-modal--posn-time posn))
+                (first-posn (lispm-ui-modal--double-tap-p posn now))
+                (xy (posn-x-y posn)))
+           (setq lispm-ui-modal--active-touch id
+                 lispm-ui-modal--active-touch-frame (lispm-ui-modal--posn-frame posn)
+                 lispm-ui-modal--active-touch-start
+                 (and (consp xy) (list (posn-window posn) (car xy) (cdr xy)))
+                 lispm-ui-modal--active-touch-double first-posn
+                 lispm-ui-modal--last-tap (if first-posn nil lispm-ui-modal--last-tap))
+           (list 'down-mouse-1 posn))))))
+    ('touchscreen-update
+     (let ((active (lispm-ui-modal--tracked-touch-id))
+           (points (cadr event)))
+       (when active
+         (if-let* ((entry (assq active points)))
+             (progn
+               (unless (lispm-ui-modal--stationary-tap-p (cdr entry))
+                 (setq lispm-ui-modal--active-touch-start nil))
+               (list 'mouse-movement (cdr entry)))
+           (let ((upd-frame (and (consp points)
+                                 (lispm-ui-modal--posn-frame (cdar points)))))
+             (when (or (null lispm-ui-modal--active-touch-frame)
+                       (null upd-frame)
+                       (eq upd-frame lispm-ui-modal--active-touch-frame))
+               (lispm-ui-modal--clear-touch-screen-tool)
+               (setq lispm-ui-modal--last-tap nil)
+               'lispm-ui-touch-cancel))))))
+    ('touchscreen-end
+     (pcase-let ((`(,id . ,posn) (cadr event))
+                 (canceled (caddr event))
+                 (active (lispm-ui-modal--tracked-touch-id)))
+       (when (and active (eql id active))
+         (let ((xy (posn-x-y posn))
+               (first-posn lispm-ui-modal--active-touch-double)
+               (stationary (and (not canceled)
+                                (lispm-ui-modal--stationary-tap-p posn))))
+           (lispm-ui-modal--clear-touch-screen-tool)
+           (setq lispm-ui-modal--last-tap
+                 (when (and stationary (not first-posn) (consp xy))
+                   (list (lispm-ui-modal--posn-time posn)
+                         (posn-window posn) (posn-point posn)
+                         (car xy) (cdr xy) posn)))
+           (cond
+            (canceled 'lispm-ui-touch-cancel)
+            ((and first-posn stationary)
+             (list 'lispm-ui-touch-double-tap first-posn posn))
+            (t (list 'mouse-1 posn)))))))
+    (_ event)))
+
+(defun lispm-ui-modal-with-raw-input (body-fn)
+  "Call BODY-FN with touch tracking and Android text conversion suspended.
+All modal event loops (`lispm-ui-modal-run', `lispm-ui-modal-hold', menus,
+and file dialogs) wrap their loop with this helper so touch state and IME
+conversion are cleanly scoped without per-event resets.  Nested prompts
+requiring IME text entry wrap themselves with `lispm-ui-modal-with-text-input'."
+  (let* ((outermost (= lispm-ui-modal--raw-depth 0))
+         (orig-buf (current-buffer))
+         (has-tc (and outermost
+                      (boundp 'text-conversion-style)
+                      (fboundp 'set-text-conversion-style)))
+         (old-tc (and has-tc text-conversion-style))
+         (reset-tc (and has-tc (not (null old-tc)))))
+    (when (and outermost
+               (null lispm-ui-modal--active-touch)
+               (boundp 'touch-screen-current-tool)
+               (consp touch-screen-current-tool))
+      (let ((win (nth 1 touch-screen-current-tool)))
+        (setq lispm-ui-modal--active-touch (car touch-screen-current-tool)
+              lispm-ui-modal--active-touch-frame
+              (cond ((windowp win) (window-frame win))
+                    ((framep win) win)))))
+    (unwind-protect
+        (let ((lispm-ui-modal--raw-depth (1+ lispm-ui-modal--raw-depth))
+              (overriding-text-conversion-style nil)
+              (lispm-ui-modal--saved-text-conversion
+               (if reset-tc (cons orig-buf old-tc)
+                 lispm-ui-modal--saved-text-conversion)))
+          (when reset-tc
+            (set-text-conversion-style nil))
+          (funcall body-fn))
+      (when outermost
+        (setq lispm-ui-modal--active-touch nil
+              lispm-ui-modal--active-touch-frame nil
+              lispm-ui-modal--active-touch-start nil
+              lispm-ui-modal--active-touch-double nil
+              lispm-ui-modal--last-tap nil))
+      (when (and reset-tc (buffer-live-p orig-buf))
+        (with-current-buffer orig-buf
+          (unless (eq old-tc text-conversion-style)
+            (set-text-conversion-style old-tc t)))))))
+
+(defun lispm-ui-modal-with-text-input (body-fn)
+  "Call BODY-FN with normal Android text conversion restored for nested prompts."
+  (let* ((saved lispm-ui-modal--saved-text-conversion)
+         (buf (car-safe saved))
+         (style (cdr-safe saved)))
+    (unwind-protect
+        (let ((overriding-text-conversion-style 'lambda))
+          (when (and style (buffer-live-p buf) (fboundp 'set-text-conversion-style))
+            (with-current-buffer buf
+              (set-text-conversion-style style t)))
+          (funcall body-fn))
+      (when (and style (buffer-live-p buf) (fboundp 'set-text-conversion-style))
+        (with-current-buffer buf
+          (set-text-conversion-style nil))))))
+
 (defun lispm-ui-modal-read-event (&optional timeout)
   "Read the next event, as `read-event' does; with TIMEOUT, return nil after
 that many seconds without one.  A text terminal sends arrows and the
 mouse as sequences of characters, which are read there as the keys and
 clicks they are, see `read-key'; Escape alone starts such a sequence, so
-it is typed twice, as Emacs's own menus take it."
+it is typed twice, as Emacs's own menus take it.  Raw `touchscreen-*'
+events are translated into pointer events so modal loops work on touch
+devices."
   (if (and (not noninteractive) (not (display-graphic-p)))
       (if timeout
           (with-timeout (timeout nil) (read-key))
         (read-key))
-    (read-event nil nil timeout)))
+    (let* ((poll-p (and (numberp timeout) (zerop timeout)))
+           (deadline (and (numberp timeout) (not poll-p) (+ (float-time) timeout)))
+           (done nil)
+           (result nil))
+      (while (not done)
+        (let ((wait (if deadline
+                        (max 0.0 (- deadline (float-time)))
+                      timeout)))
+          (if (and deadline (<= wait 0.0))
+              (setq done t)
+            (let ((raw (read-event nil nil wait)))
+              (if (null raw)
+                  (setq done t)
+                (let ((norm (lispm-ui-modal--normalize-touch-event raw)))
+                  (when norm
+                    (setq result norm done t))
+                  (when (and (not done) poll-p)
+                    (setq done t))))))))
+      result)))
 
 (defun lispm-ui-modal-read (&optional timeout)
   "Read the next event, a quit included, without quitting.
@@ -108,8 +348,9 @@ Tab, C-f and C-n move on, Shift-Tab, C-b and C-p back."
 
 (defun lispm-ui-modal-mouse-up-p (event)
   "Return non-nil when EVENT lets the first mouse button go."
-  (and (consp event) (eq (event-basic-type event) 'mouse-1)
-       (not (memq 'down (event-modifiers event)))))
+  (or (eq (car-safe event) 'lispm-ui-touch-double-tap)
+      (and (consp event) (eq (event-basic-type event) 'mouse-1)
+           (not (memq 'down (event-modifiers event))))))
 
 (defun lispm-ui-modal-over (event frame)
   "Return EVENT's position when it is over FRAME, else nil."
@@ -166,7 +407,8 @@ whether a pointer event is over the target.
 Return `(NEW-IN ACTION)' where ACTION is `continue', `choose', `cancel',
 or `(redraw . NEW-IN)'."
   (cond
-   ((lispm-ui-modal-cancel-p event)
+   ((or (lispm-ui-modal-cancel-p event)
+        (eq event 'lispm-ui-touch-cancel))
     (list in 'cancel))
    ((lispm-ui-modal-mouse-up-p event)
     (list in (if (funcall over-p event) 'choose 'cancel)))
@@ -185,32 +427,47 @@ mouse is over it, and with nil to draw it out; OVER-P, called with a
 mouse event, says whether the event is over it.  Return non-nil when the
 button rose over the control, which is then chosen.  Escape or C-g gives
 up."
-  (let ((in t) (chosen nil))
-    (funcall draw t)
-    (unwind-protect
-        (track-mouse
-          (catch 'done
-            (while t
-              (pcase-let ((`(,next-in ,action)
-                           (lispm-ui-modal-hold-step in (lispm-ui-modal-read) over-p)))
-                (setq in next-in)
-                (pcase action
-                  ('cancel (throw 'done nil))
-                  ('choose (setq chosen t) (throw 'done nil))
-                  (`(redraw . ,over) (funcall draw over)))))))
-      (when in
-        (funcall draw nil)))
-    chosen))
+  (lispm-ui-modal-with-raw-input
+   (lambda ()
+     (let ((in t) (chosen nil))
+       (setq lispm-ui-modal--hold-consumed-release nil)
+       (funcall draw t)
+       (unwind-protect
+           (track-mouse
+             (catch 'done
+               (while t
+                 (let ((ev (lispm-ui-modal-read)))
+                   (pcase-let ((`(,next-in ,action)
+                                (lispm-ui-modal-hold-step in ev over-p)))
+                     (setq in next-in)
+                     (pcase action
+                       ('cancel
+                        (when (or (lispm-ui-modal-mouse-up-p ev)
+                                  (eq ev 'lispm-ui-touch-cancel))
+                          (setq lispm-ui-modal--hold-consumed-release t))
+                        (throw 'done nil))
+                       ('choose
+                        (setq lispm-ui-modal--hold-consumed-release t
+                              chosen t)
+                        (throw 'done nil))
+                       (`(redraw . ,over) (funcall draw over))))))))
+         (when in
+           (funcall draw nil)))
+       chosen))))
 
 (defun lispm-ui-modal-coalesce-mouse-move (event)
   "Consume queued mouse-movement events and return the latest movement EVENT."
   (while (and (not noninteractive)
               (input-pending-p)
-              (let ((next (read-event nil nil 0)))
-                (if (mouse-movement-p next)
-                    (progn (setq event next) t)
-                  (when next
-                    (push next unread-command-events))
+              (let* ((next (read-event nil nil 0))
+                     (touch-update (eq (car-safe next) 'touchscreen-update))
+                     (move (if touch-update
+                               (lispm-ui-modal--normalize-touch-event next)
+                             next)))
+                (if (mouse-movement-p move)
+                    (progn (setq event move) t)
+                  (when-let* ((back (if touch-update move next)))
+                    (push back unread-command-events))
                   nil))))
   event)
 
@@ -245,38 +502,40 @@ STEP is called as `(funcall STEP state event)' and returns
 - `(:flash KIND DRAW-FN [UNDRAW-FN])' flashes a control;
 - `(:return VALUE)' exits the loop returning VALUE;
 - any other action is passed to `(funcall EFFECT next-state action)'."
-  (let* ((lispm-ui-frp--batch-depth 0)
-         (lispm-ui-frp--pending-signals nil)
-         (lispm-ui-frp--pending-effects nil)
-         (state-sig (lispm-ui-signal initial #'eq))
-         (render-eff (and render (lispm-ui-effect state-sig render))))
-    (unwind-protect
-        (track-mouse
-          (catch 'lispm-ui-modal-done
-            (while t
-              (let* ((event (lispm-ui-modal-read))
-                     (stepped (funcall step (lispm-ui-signal-get state-sig) event))
-                     (next-state (car stepped))
-                     (actions (cdr stepped)))
-                (when (and frame
-                           (or (eq (car-safe event) 'switch-frame)
-                               (and (lispm-ui-modal-mouse-down-p event)
-                                    (not (lispm-ui-modal-over event frame)))))
-                  (lispm-ui-modal-raise frame))
-                (lispm-ui-signal-set state-sig next-state)
-                (dolist (act actions)
-                  (pcase act
-                    ('(:redraw)
-                     (when render (funcall render (lispm-ui-signal-get state-sig))))
-                    (`(:flash ,kind ,draw-fn . ,rest)
-                     (lispm-ui-modal-flash kind draw-fn (car rest)))
-                    (`(:return ,value)
-                     (throw 'lispm-ui-modal-done value))
-                    (_
-                     (when effect
-                       (funcall effect (lispm-ui-signal-get state-sig) act)))))))))
-      (when render-eff
-        (lispm-ui-effect-dispose render-eff)))))
+  (lispm-ui-modal-with-raw-input
+   (lambda ()
+     (let* ((lispm-ui-frp--batch-depth 0)
+            (lispm-ui-frp--pending-signals nil)
+            (lispm-ui-frp--pending-effects nil)
+            (state-sig (lispm-ui-signal initial #'eq))
+            (render-eff (and render (lispm-ui-effect state-sig render))))
+       (unwind-protect
+           (track-mouse
+             (catch 'lispm-ui-modal-done
+               (while t
+                 (let* ((event (lispm-ui-modal-read))
+                        (stepped (funcall step (lispm-ui-signal-get state-sig) event))
+                        (next-state (car stepped))
+                        (actions (cdr stepped)))
+                   (when (and frame
+                              (or (eq (car-safe event) 'switch-frame)
+                                  (and (lispm-ui-modal-mouse-down-p event)
+                                       (not (lispm-ui-modal-over event frame)))))
+                     (lispm-ui-modal-raise frame))
+                   (lispm-ui-signal-set state-sig next-state)
+                   (dolist (act actions)
+                     (pcase act
+                       ('(:redraw)
+                        (when render (funcall render (lispm-ui-signal-get state-sig))))
+                       (`(:flash ,kind ,draw-fn . ,rest)
+                        (lispm-ui-modal-flash kind draw-fn (car rest)))
+                       (`(:return ,value)
+                        (throw 'lispm-ui-modal-done value))
+                       (_
+                        (when effect
+                          (funcall effect (lispm-ui-signal-get state-sig) act)))))))))
+         (when render-eff
+           (lispm-ui-effect-dispose render-eff)))))))
 
 (defun lispm-ui-modal-moved-p (delta &optional cells)
   "Return non-nil when DELTA, (DX . DY) in pixels, is a move rather than a

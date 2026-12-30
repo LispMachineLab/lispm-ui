@@ -112,6 +112,10 @@
                           :value-face 'lispm-ui-form-area
                           :value (concat shown (make-string (max 0 (- lines 1 (cl-count ?\n shown))) ?\n))
                           :lispm-form-group group
+                          :lispm-form-props props
+                          :lispm-read-only (and (or (plist-get props :read-only)
+                                                    (plist-get props :disabled))
+                                                t)
                           :notify (lambda (widget &optional _child event)
                                     (unless (eq (car-safe event) 'before-change)
                                       (lispm-ui-form--changed key (widget-value widget))
@@ -528,15 +532,66 @@ replacement works even when global `delete-selection-mode' is off."
         (let ((delete-selection-mode t))
           (delete-selection-pre-hook))))))
 
+(defvar text-conversion-style)
+(declare-function set-text-conversion-style "textconv.c" (style &optional inhibit-reset))
+(declare-function lispm-ui-input-disabled "lispm-ui-input" (input))
+(declare-function lispm-ui-input-read-only "lispm-ui-input" (input))
+
+(defvar-local lispm-ui-form--mouse-down-active nil
+  "Non-nil while `lispm-ui-form--mouse' is tracking a `<down-mouse-1>' gesture.")
+
+(defun lispm-ui-form--editable-widget-p (field)
+  "Return non-nil when form widget FIELD is editable and not read-only."
+  (and field
+       (memq (widget-type field) '(editable-field lispm-ui-form-password text))
+       (not (widget-get field :lispm-read-only))))
+
+(defun lispm-ui-form--desired-text-conversion-style (&optional field)
+  "Return Android `text-conversion-style' appropriate for FIELD at point.
+Return nil on embedded `lispm-ui-input' spans (which handle keystrokes
+directly) and non-editable or read-only areas, `password' on password
+widgets, t on multiline `text' widgets, and `action' on single-line
+editable fields."
+  (cond
+   ((get-text-property (point) 'lispm-ui-input) nil)
+   ((not (lispm-ui-form--editable-widget-p field)) nil)
+   ((eq (widget-type field) 'lispm-ui-form-password) 'password)
+   ((eq (widget-type field) 'text) t)
+   (t 'action)))
+
+(defun lispm-ui-form--keyboard-at-point-p ()
+  "Return non-nil when point is on an editable form target for the OSK.
+Used as `touch-screen-keyboard-function' in `lispm-ui-form-mode' so taps
+on titles, labels, buttons, read-only fields, or whitespace do not open
+the keyboard."
+  (let ((field (widget-field-find (point)))
+        (inp (get-text-property (point) 'lispm-ui-input)))
+    (or (lispm-ui-form--editable-widget-p field)
+        (and inp
+             (fboundp 'lispm-ui-input-disabled)
+             (fboundp 'lispm-ui-input-read-only)
+             (not (lispm-ui-input-disabled inp))
+             (not (lispm-ui-input-read-only inp))))))
+
+(defun lispm-ui-form--sync-text-conversion (field)
+  "Synchronize `text-conversion-style' with the active form FIELD at point."
+  (let ((desired (lispm-ui-form--desired-text-conversion-style field)))
+    (when (and (boundp 'text-conversion-style)
+               (not (eq text-conversion-style desired)))
+      (if (fboundp 'set-text-conversion-style)
+          (set-text-conversion-style desired)
+        (setq-local text-conversion-style desired)))))
+
 (defun lispm-ui-form--keep-point ()
   "Keep point out of the padding of the text field it is in: at the end of
 what the field holds, where a dialog's field keeps it, the field scrolled
 to show it.  A text field point has left shows its start again.  Run
 after each command in a form's buffer."
-  (let ((field (widget-field-find (point)))
-        (left lispm-ui-form--field-at-point))
-    (unless (and field (memq (widget-type field) '(editable-field lispm-ui-form-password)))
-      (setq field nil))
+  (let* ((raw-field (widget-field-find (point)))
+         (field (and raw-field
+                     (memq (widget-type raw-field) '(editable-field lispm-ui-form-password))
+                     raw-field))
+         (left lispm-ui-form--field-at-point))
     (when-let* ((field)
                 (padding (text-property-any (widget-field-start field) (widget-field-end field)
                                             'lispm-ui-form-padding t)))
@@ -550,12 +605,14 @@ after each command in a form's buffer."
     (when (and left (not (eq left field)) (widget-field-start left))
       (lispm-ui-form--shape-field left))
     (when field
-      (lispm-ui-form--shape-field field))))
+      (lispm-ui-form--shape-field field))
+    (lispm-ui-form--sync-text-conversion raw-field)))
 
-(defun lispm-ui-form--press-button (window button position event)
+(defun lispm-ui-form--press-button (window button position event &optional immediate)
   "Hold the form's BUTTON at POSITION in WINDOW pressed from EVENT until the
 mouse rises, and run its action when it rises over BUTTON, as Mac OS 9's
-controls do."
+controls do.  When IMMEDIATE is non-nil (for release-only touch taps),
+invoke BUTTON directly without waiting for another release."
   (select-window window)
   (let* ((buffer (window-buffer window))
          (overlay (widget-get button :button-overlay))
@@ -576,31 +633,32 @@ controls do."
                  (buffer-live-p buffer)
                  (eq (window-buffer window) buffer))))
          (chosen
-          (lispm-ui-modal-hold
-           (lambda (ev)
-             (let* ((pos (event-end ev))
-                    (win (posn-window pos))
-                    (pt (posn-point pos))
-                    (s (and (overlayp overlay) (eq (overlay-buffer overlay) buffer)
-                            (overlay-start overlay)))
-                    (e (and (overlayp overlay) (eq (overlay-buffer overlay) buffer)
-                            (overlay-end overlay))))
-               (and (funcall same-buffer-p)
-                    (eq win window)
-                    (integerp pt)
-                    (or (and s e (<= s pt) (< pt e))
-                        (eq (with-current-buffer buffer
-                              (get-char-property pt 'button))
-                            button)))))
-           (lambda (in)
-             (when (and control (funcall same-buffer-p)
-                        (overlayp overlay) (eq (overlay-buffer overlay) buffer))
-               (with-current-buffer buffer
-                 (let ((s (overlay-start overlay))
-                       (e (overlay-end overlay)))
-                   (when (and s e (<= e (point-max)))
-                     (lispm-ui-form--show s e (if in pressed restored)))))
-               (redisplay t))))))
+          (or immediate
+              (lispm-ui-modal-hold
+               (lambda (ev)
+                 (let* ((pos (event-end ev))
+                        (win (posn-window pos))
+                        (pt (posn-point pos))
+                        (s (and (overlayp overlay) (eq (overlay-buffer overlay) buffer)
+                                (overlay-start overlay)))
+                        (e (and (overlayp overlay) (eq (overlay-buffer overlay) buffer)
+                                (overlay-end overlay))))
+                   (and (funcall same-buffer-p)
+                        (eq win window)
+                        (integerp pt)
+                        (or (and s e (<= s pt) (< pt e))
+                            (eq (with-current-buffer buffer
+                                  (get-char-property pt 'button))
+                                button)))))
+               (lambda (in)
+                 (when (and control (funcall same-buffer-p)
+                            (overlayp overlay) (eq (overlay-buffer overlay) buffer))
+                   (with-current-buffer buffer
+                     (let ((s (overlay-start overlay))
+                           (e (overlay-end overlay)))
+                       (when (and s e (<= e (point-max)))
+                         (lispm-ui-form--show s e (if in pressed restored)))))
+                   (redisplay t)))))))
     (when (and chosen (funcall same-buffer-p))
       (select-window window)
       (when widget-button-click-moves-point
@@ -627,6 +685,10 @@ else, nothing, point and the region staying where they are."
          (modifiers (event-modifiers event)))
     (when (and (window-live-p window) (integerp position))
       (let* ((buffer (window-buffer window))
+             (is-down (and (memq 'down modifiers) t))
+             (was-down (with-current-buffer buffer
+                         (prog1 lispm-ui-form--mouse-down-active
+                           (setq lispm-ui-form--mouse-down-active is-down))))
              (button (with-current-buffer buffer
                        (get-char-property position 'button)))
              (widget (or button
@@ -644,9 +706,17 @@ else, nothing, point and the region staying where they are."
           (activate-mark)
           (setq deactivate-mark nil))
          (button
-          (when (memq 'down modifiers)
-            (lispm-ui-form--press-button window button position event)))
-         ((memq 'down modifiers)
+          (cond
+           (is-down
+            (unwind-protect
+                (lispm-ui-form--press-button window button position event)
+              (when (and lispm-ui-modal--hold-consumed-release
+                         (buffer-live-p buffer))
+                (with-current-buffer buffer
+                  (setq lispm-ui-form--mouse-down-active nil)))))
+           ((and (not was-down) (not (memq 'drag modifiers)))
+            (lispm-ui-form--press-button window button position event t))))
+         (is-down
           (select-window window)
           (widget-button-click event)
           (lispm-ui-form--clamp-field-selection widget))
@@ -654,6 +724,13 @@ else, nothing, point and the region staying where they are."
           (mouse-set-region event)
           (lispm-ui-form--clamp-field-selection widget))
          (t (mouse-set-point event t)))))))
+
+;; Let `touch-screen.el' scroll tall forms and open the on-screen keyboard
+;; when tapping editable fields.
+(put 'lispm-ui-form--mouse 'ignored-mouse-command t)
+(defvar touch-screen-set-point-commands)
+(with-eval-after-load 'touch-screen
+  (add-to-list 'touch-screen-set-point-commands 'lispm-ui-form--mouse))
 
 (defun lispm-ui-form--shape-area (widget)
   "Make the text area WIDGET a panel as wide as the form's fields, framed:

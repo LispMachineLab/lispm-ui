@@ -54,12 +54,15 @@
 (require 'lispm-ui-controls)
 
 (declare-function global-hl-line-unhighlight "hl-line" ())
+(declare-function lispm-ui-input-focus "lispm-ui-input" (input &optional pos))
 (defvar global-hl-line-mode)
 (defvar hl-line-mode)
 (defvar display-line-numbers-mode)
 (defvar evil-normal-state-cursor)
 (defvar evil-motion-state-cursor)
 (defvar evil-emacs-state-cursor)
+(defvar text-conversion-style)
+(defvar touch-screen-set-point-commands)
 
 (defvar-local lispm-ui-view-scope nil
   "Buffer-owned `lispm-ui-scope' disposed on buffer kill or mode switch.")
@@ -81,6 +84,9 @@ or nil to disable automatic surface face remapping.")
 
 (defvar-local lispm-ui-view--surface-refreshing nil
   "Guard preventing re-entrant refresh inside reactive look/palette effects.")
+
+(defvar lispm-ui-view--mouse-down-active nil
+  "Non-nil while a `<down-mouse-1>' press in a view awaits release.")
 
 ;;;; Interactive focus traversal & mouse hygiene
 
@@ -138,21 +144,57 @@ or nil to disable automatic surface face remapping.")
   (interactive "p")
   (lispm-ui-view-next-control (- (or count 1))))
 
+(defun lispm-ui-view--activate-at (win pt)
+  "Select WIN, move to PT, and activate any input, button, or widget there."
+  (when (window-live-p win)
+    (select-window win)
+    (when (integerp pt)
+      (goto-char (min (point-max) (max (point-min) pt))))
+    (let ((input (and (integerp pt) (get-text-property pt 'lispm-ui-input)))
+          (btn (and (integerp pt) (button-at pt))))
+      (cond
+       ((and input (fboundp 'lispm-ui-input-focus))
+        (lispm-ui-input-focus input pt))
+       (btn (push-button pt))
+       ((and (integerp pt) (widget-at pt))
+        (widget-button-press pt))))))
+
 (defun lispm-ui-view-mouse-down (event)
   "Handle `<down-mouse-1>' EVENT cleanly without initiating canvas drag selection."
   (interactive "e")
-  (let* ((posn (event-start event))
-         (win (posn-window posn))
-         (pt (posn-point posn)))
-    (when (window-live-p win)
-      (select-window win)
-      (when (integerp pt)
-        (goto-char (min (point-max) (max (point-min) pt))))
-      (let ((btn (and (integerp pt) (button-at pt))))
-        (cond
-         (btn (push-button pt))
-         ((and (integerp pt) (widget-at pt))
-          (widget-button-press pt)))))))
+  (let ((posn (event-start event)))
+    (setq lispm-ui-view--mouse-down-active t)
+    (lispm-ui-view--activate-at (posn-window posn) (posn-point posn))))
+
+;; Let `touch-screen.el' recognize scroll gestures on empty UI canvas instead
+;; of converting every touch into a mouse drag.
+(put 'lispm-ui-view-mouse-down 'ignored-mouse-command t)
+
+(defun lispm-ui-view-mouse-click (event)
+  "Handle `<mouse-1>' EVENT when not already handled by `lispm-ui-view-mouse-down'.
+On touch screens, `touch-screen.el' skips `<down-mouse-1>' for commands
+marked `ignored-mouse-command' and sends `<mouse-1>' on tap release."
+  (interactive "e")
+  (let ((was-down (prog1 lispm-ui-view--mouse-down-active
+                    (setq lispm-ui-view--mouse-down-active nil))))
+    (unless was-down
+      (let ((posn (event-start event)))
+        (lispm-ui-view--activate-at (posn-window posn) (posn-point posn))))))
+
+(defun lispm-ui-view--clear-stale-mouse-down ()
+  "Clear `lispm-ui-view--mouse-down-active' after any non-down mouse release."
+  (when (and lispm-ui-view--mouse-down-active
+             (mouse-event-p last-input-event)
+             (not (memq 'down (event-modifiers last-input-event))))
+    (setq lispm-ui-view--mouse-down-active nil)))
+
+(defun lispm-ui-view-mouse-drag-ignore (_event)
+  "Clear pending down state on `<drag-mouse-1>' without selecting canvas."
+  (interactive "e")
+  (setq lispm-ui-view--mouse-down-active nil))
+
+(with-eval-after-load 'touch-screen
+  (add-to-list 'touch-screen-set-point-commands 'lispm-ui-view-mouse-click))
 
 (defun lispm-ui-view-refresh (&rest _)
   "Refresh current `lispm-ui-view-mode' buffer via `lispm-ui-view-render-function'."
@@ -167,8 +209,8 @@ or nil to disable automatic surface face remapping.")
   "<backtab>" #'lispm-ui-view-prev-control
   "S-<tab>" #'lispm-ui-view-prev-control
   "<down-mouse-1>" #'lispm-ui-view-mouse-down
-  "<mouse-1>" #'ignore
-  "<drag-mouse-1>" #'ignore
+  "<mouse-1>" #'lispm-ui-view-mouse-click
+  "<drag-mouse-1>" #'lispm-ui-view-mouse-drag-ignore
   "g" #'lispm-ui-view-refresh)
 
 ;;;; Buffer hygiene base mode
@@ -215,7 +257,9 @@ or nil to disable automatic surface face remapping.")
               bidi-inhibit-bpa t
               show-trailing-whitespace nil
               indicate-empty-lines nil
-              buffer-undo-list t)
+              buffer-undo-list t
+              text-conversion-style nil)
+  (add-hook 'post-command-hook #'lispm-ui-view--clear-stale-mouse-down)
   (when (fboundp 'global-hl-line-unhighlight)
     (global-hl-line-unhighlight))
   (when (or (boundp 'evil-normal-state-cursor) (featurep 'evil))

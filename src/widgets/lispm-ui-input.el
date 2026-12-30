@@ -47,6 +47,8 @@
 (require 'lispm-ui-controls)
 
 (defvar quail-current-key nil)
+(defvar touch-screen-events-received)
+(declare-function frame-toggle-on-screen-keyboard "androidfns.c" (frame &optional hide))
 
 ;;;; Inline embeddable input
 
@@ -150,13 +152,24 @@
       (lispm-ui-input-set-value target "")
       (lispm-ui-input-focus target))))
 
-(defun lispm-ui-input-focus (input)
-  "Move point into INPUT field."
+(defun lispm-ui-input-focus (input &optional pos)
+  "Move point into INPUT field, at clamped POS when given or its end."
   (when (and (lispm-ui-input-p input)
              (buffer-live-p (lispm-ui-input-buffer input)))
     (with-current-buffer (lispm-ui-input-buffer input)
-      (goto-char (marker-position (lispm-ui-input-end-marker input)))
-      (lispm-ui-input--sync-overlay input t))))
+      (let* ((beg (marker-position (lispm-ui-input-beg-marker input)))
+             (end (marker-position (lispm-ui-input-end-marker input)))
+             (target (if (integerp pos)
+                         (max beg (min end pos))
+                       end)))
+        (goto-char target)
+        (lispm-ui-input--sync-overlay input t)
+        (when (and (bound-and-true-p touch-screen-events-received)
+                   (fboundp 'frame-toggle-on-screen-keyboard)
+                   (eq (window-buffer (selected-window))
+                       (lispm-ui-input-buffer input))
+                   (lispm-ui-input--editable-p input))
+          (frame-toggle-on-screen-keyboard (selected-frame) nil))))))
 
 (defun lispm-ui-input-set-invalid (input flag)
   "Mark INPUT invalid when FLAG is non-nil."
@@ -275,6 +288,8 @@
     (keymap-set m "C-e" (lambda () (interactive)
                           (goto-char (marker-position (lispm-ui-input-end-marker input)))))
     (keymap-set m "RET" #'lispm-ui-input--submit)
+    (keymap-set m "<return>" #'lispm-ui-input--submit)
+    (keymap-set m "<kp-enter>" #'lispm-ui-input--submit)
     (keymap-set m "<escape>" (lambda () (interactive)
                                (when (lispm-ui-input-on-cancel input)
                                  (funcall (lispm-ui-input-on-cancel input)))))

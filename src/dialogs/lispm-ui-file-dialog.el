@@ -147,14 +147,17 @@ scrolled into view."
 
 (defun lispm-ui-file-dialog--scroll-to (dialog top)
   "Show DIALOG's list from row TOP, kept within its items."
-  (setf (lispm-ui-file-dialog--dialog-top dialog)
-        (max 0 (min top (- (length (lispm-ui-file-dialog--dialog-items dialog))
-                           lispm-ui-file-dialog-rows)))))
+  (let ((next (max 0 (min top (- (length (lispm-ui-file-dialog--dialog-items dialog))
+                                 lispm-ui-file-dialog-rows)))))
+    (unless (eql next (lispm-ui-file-dialog--dialog-top dialog))
+      (lispm-ui-modal-reset-double-tap)
+      (setf (lispm-ui-file-dialog--dialog-top dialog) next))))
 
 (defun lispm-ui-file-dialog--sort (dialog)
   "Sort DIALOG's items as it says, the item selected staying selected:
 by name, A first whatever its case, the numbers in names counted, or
 by date, the latest first; DESCENDING the other way."
+  (lispm-ui-modal-reset-double-tap)
   (let* ((selected (lispm-ui-file-dialog--item dialog))
          (items (sort (copy-sequence (lispm-ui-file-dialog--dialog-items dialog))
                       (if (eq (lispm-ui-file-dialog--dialog-sort dialog) 'date)
@@ -317,7 +320,9 @@ When REQUIRE-NEW-P is non-nil, return nil if DIALOG already shows that target."
                      (let ((use-dialog-box nil)
                            (lispm-ui--intercepting t))
                        (lispm-ui-without-gui-action
-                         (read-file-name (lispm-ui-tr "Folder: ") base base nil nil)))
+                         (lispm-ui-modal-with-text-input
+                          (lambda ()
+                            (read-file-name (lispm-ui-tr "Folder: ") base base nil nil)))))
                    (quit nil))))
     (and (stringp chosen)
          (or (lispm-ui-file-dialog--go-to-path dialog chosen)
@@ -804,7 +809,9 @@ the list following it, until the mouse rises."
                 (setq event next))
               (when next
                 (push next unread-command-events))))
-          (cond ((or (lispm-ui-modal-mouse-up-p event) (lispm-ui-modal-cancel-p event))
+          (cond ((or (lispm-ui-modal-mouse-up-p event)
+                     (lispm-ui-modal-cancel-p event)
+                     (eq event 'lispm-ui-touch-cancel))
                  (throw 'done nil))
                 ((mouse-movement-p event)
                  (when-let* ((position (lispm-ui-modal-over event frame))
@@ -888,53 +895,74 @@ Return the file chosen, `cancel', or nil while the dialog stays."
     (cond ((memq basic '(wheel-down mouse-5 double-wheel-down triple-wheel-down)) 3)
           ((memq basic '(wheel-up mouse-4 double-wheel-up triple-wheel-up)) -3))))
 
+(defun lispm-ui-file-dialog--touch-double-tap (frame dialog event)
+  "Open a file or folder row when both taps of touch EVENT hit the same row."
+  (pcase-let* ((`(,_ ,first-posn ,second-posn) event)
+               (layout (lispm-ui-file-dialog--layout))
+               (p1 (lispm-ui-modal-over (list 'mouse-1 first-posn) frame))
+               (p2 (lispm-ui-modal-over (list 'mouse-1 second-posn) frame))
+               (xy1 (and p1 (posn-x-y p1)))
+               (xy2 (and p2 (posn-x-y p2)))
+               (hit1 (and xy1 (lispm-ui-file-dialog--hit dialog layout (car xy1) (cdr xy1))))
+               (hit2 (and xy2 (lispm-ui-file-dialog--hit dialog layout (car xy2) (cdr xy2)))))
+    (if (and (eq (car-safe hit1) 'row)
+             (equal hit1 hit2))
+        (progn
+          (lispm-ui-file-dialog--select dialog (cdr hit2))
+          (lispm-ui-file-dialog--open dialog))
+      'ignore)))
+
 (defun lispm-ui-file-dialog--loop (frame dialog)
   "Read events for DIALOG, shown in FRAME, until a file is chosen or it is
 cancelled; return the file, or nil."
-  (track-mouse
-    (catch 'done
-      (while t
-        (let* ((event (lispm-ui-modal-read))
-               (wheel (lispm-ui-file-dialog--wheel-delta event))
-               (result
-                (cond
-                 ((lispm-ui-modal-mouse-down-p event)
-                  (unless (lispm-ui-modal-over event frame)
-                    (lispm-ui-modal-raise frame))
-                  (lispm-ui-file-dialog--click frame dialog event))
-                 (wheel
-                  (if (not (lispm-ui-modal-over event frame))
-                      'ignore
-                    (let ((old (lispm-ui-file-dialog--dialog-top dialog))
-                          (delta (lispm-ui-modal-coalesce-wheel
-                                  wheel #'lispm-ui-file-dialog--wheel-delta
-                                  (lambda (ev) (lispm-ui-modal-over ev frame)))))
-                      (lispm-ui-file-dialog--scroll-to dialog (+ old delta))
-                      (if (= old (lispm-ui-file-dialog--dialog-top dialog))
-                          'ignore
-                        nil))))
-                 ((eq (car-safe event) 'switch-frame)
-                  (lispm-ui-modal-raise frame)
-                  'ignore)
-                 ((or (mouse-event-p event) (mouse-movement-p event)) 'ignore)
-                 ((and (lispm-ui-modal-confirm-p event)
-                       (or (lispm-ui-file-dialog--item dialog)
-                           (lispm-ui-file-dialog--directory-only-p dialog)))
-                  ;; Return presses the default button, which blinks.
-                  (lispm-ui-modal-flash 'button
-                                        (lambda ()
-                                          (setf (lispm-ui-file-dialog--dialog-pressed dialog) 'choose)
-                                          (lispm-ui-file-dialog--show frame dialog)))
-                  (setf (lispm-ui-file-dialog--dialog-pressed dialog) nil)
-                  (lispm-ui-file-dialog--key dialog event))
-                 (t (lispm-ui-file-dialog--key dialog event)))))
-          (pcase result
-            ('cancel (throw 'done nil))
-            ((pred stringp) (throw 'done result))
-            ('ignore nil)
-            (_
-             (lispm-ui-modal-raise frame)
-             (lispm-ui-file-dialog--show frame dialog))))))))
+  (lispm-ui-modal-with-raw-input
+   (lambda ()
+     (track-mouse
+       (catch 'done
+         (while t
+           (let* ((event (lispm-ui-modal-read))
+                  (wheel (lispm-ui-file-dialog--wheel-delta event))
+                  (result
+                   (cond
+                    ((lispm-ui-modal-mouse-down-p event)
+                     (unless (lispm-ui-modal-over event frame)
+                       (lispm-ui-modal-raise frame))
+                     (lispm-ui-file-dialog--click frame dialog event))
+                    ((eq (car-safe event) 'lispm-ui-touch-double-tap)
+                     (lispm-ui-file-dialog--touch-double-tap frame dialog event))
+                    (wheel
+                     (if (not (lispm-ui-modal-over event frame))
+                         'ignore
+                       (let ((old (lispm-ui-file-dialog--dialog-top dialog))
+                             (delta (lispm-ui-modal-coalesce-wheel
+                                     wheel #'lispm-ui-file-dialog--wheel-delta
+                                     (lambda (ev) (lispm-ui-modal-over ev frame)))))
+                         (lispm-ui-file-dialog--scroll-to dialog (+ old delta))
+                         (if (= old (lispm-ui-file-dialog--dialog-top dialog))
+                             'ignore
+                           nil))))
+                    ((eq (car-safe event) 'switch-frame)
+                     (lispm-ui-modal-raise frame)
+                     'ignore)
+                    ((or (mouse-event-p event) (mouse-movement-p event)) 'ignore)
+                    ((and (lispm-ui-modal-confirm-p event)
+                          (or (lispm-ui-file-dialog--item dialog)
+                              (lispm-ui-file-dialog--directory-only-p dialog)))
+                     ;; Return presses the default button, which blinks.
+                     (lispm-ui-modal-flash 'button
+                                           (lambda ()
+                                             (setf (lispm-ui-file-dialog--dialog-pressed dialog) 'choose)
+                                             (lispm-ui-file-dialog--show frame dialog)))
+                     (setf (lispm-ui-file-dialog--dialog-pressed dialog) nil)
+                     (lispm-ui-file-dialog--key dialog event))
+                    (t (lispm-ui-file-dialog--key dialog event)))))
+             (pcase result
+               ('cancel (throw 'done nil))
+               ((pred stringp) (throw 'done result))
+               ('ignore nil)
+               (_
+                (lispm-ui-modal-raise frame)
+                (lispm-ui-file-dialog--show frame dialog))))))))))
 
 (cl-defun lispm-ui-file-dialog (&key title file directory predicate preview)
   "Show LispM UI's dialog choosing a file; return the file chosen, or nil.

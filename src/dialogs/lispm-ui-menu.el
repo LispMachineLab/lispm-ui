@@ -221,10 +221,9 @@ submenu shows the triangle pointing to it."
     (dolist (item items)
       (unless (lispm-ui-menu--separator-p item)
         (setq label (max label (lispm-ui-menu--label-width (plist-get item :label))))
-        (setq key (max key (cond ((plist-get item :submenu) (lispm-ui-px 6))
-                                 ((lispm-ui-menu--key item)
-                                  (lispm-ui-menu--label-width (lispm-ui-menu--key item)))
-                                 (t 0))))))
+        (when-let* ((binding (lispm-ui-menu--key item)))
+          (setq key (max key (if (plist-get item :submenu) (lispm-ui-px 6)
+                               (lispm-ui-menu--label-width binding)))))))
     (+ (lispm-ui-menu--label-x) (lispm-ui-menu--icon-room items)
        label (if (> key 0) (+ (lispm-ui-px 24) key) 0) (lispm-ui-menu--key-margin))))
 
@@ -350,21 +349,29 @@ terminal, see `lispm-ui-menu--text'."
       (lispm-ui-menu--text items width highlight)
     (propertize " " 'display (lispm-ui-menu--image items width highlight))))
 
-(defun lispm-ui-menu-open (items &optional x y align)
+(defun lispm-ui-menu-open (items &optional x y align highlight)
   "Show a menu of ITEMS placed by X, Y and ALIGN, see `lispm-ui-menu'.
-Return its frame; nothing is read from the user."
+HIGHLIGHT, when non-nil, is an item index to draw in the first paint.
+Return its frame without reading any input."
   (let* ((width (lispm-ui-menu--width items))
          (height (cdr (lispm-ui-menu--rows items)))
-         (popup (lispm-ui-popup-make-frame (or lispm-ui-menu-parent (selected-frame))
-                                           width height)))
-    (lispm-ui-popup-fill popup (lispm-ui-menu--content items width nil))
-    (lispm-ui-popup-set-size popup width height)
-    (pcase-let ((`(,mx . ,my) (or (and x y (cons x y))
-                                  (let ((mouse (cdr (mouse-pixel-position))))
-                                    (and (car mouse) mouse))
-                                  (cons 0 0))))
-      (lispm-ui-popup-show popup (if (eq align 'right) (- mx width) mx) my 'menu))
-    popup))
+         (content (lispm-ui-menu--content items width highlight))
+         (popup (lispm-ui-popup-menu-frame (or lispm-ui-menu-parent (selected-frame))
+                                          width height))
+         (shown nil))
+    ;; Until this returns a frame, the menu loop cannot clean it up.
+    (unwind-protect
+        (progn
+          (lispm-ui-popup-fill popup content)
+          (lispm-ui-popup-set-size popup width height)
+          (pcase-let ((`(,mx . ,my) (or (and x y (cons x y))
+                                        (let ((mouse (cdr (mouse-pixel-position))))
+                                          (and (car mouse) mouse))
+                                        (cons 0 0))))
+            (lispm-ui-popup-show popup (if (eq align 'right) (- mx width) mx) my 'menu))
+          (setq shown t)
+          popup)
+      (unless shown (lispm-ui-popup-dispose popup)))))
 
 (defun lispm-ui-menu--submenu (item)
   "Return the items of ITEM's submenu, or nil when it has none.
@@ -395,12 +402,21 @@ no room on its right, as Mac OS 9 turned a submenu at the screen's edge."
 ;; mouse, and its place in the parent frame.  A submenu opens as another
 ;; level beside the item that holds it; the deepest level comes first.
 
+(defvar lispm-ui-menu--initial-highlight nil
+  "First enabled leaf when opening the root menu from the keyboard.")
+
 (defun lispm-ui-menu--level (items x y &optional align)
   "Open a menu level of ITEMS at X, Y, flush right at X when ALIGN is `right'."
-  (let* ((frame (lispm-ui-menu-open items x y align))
-         (position (frame-position frame)))
-    (list :frame frame :items items :width (lispm-ui-menu--width items) :highlight nil
-          :x (car position) :y (cdr position))))
+  (let ((frame (lispm-ui-menu-open items x y align lispm-ui-menu--initial-highlight))
+        level)
+    (unwind-protect
+        (let ((position (frame-position frame)))
+          (setq level
+                (list :frame frame :items items
+                      :width (car (frame-parameter frame 'lispm-ui-popup-size))
+                      :highlight lispm-ui-menu--initial-highlight
+                      :x (car position) :y (cdr position))))
+      (unless level (lispm-ui-popup-dispose frame)))))
 
 (defun lispm-ui-menu--draw-level (level)
   "Redraw menu LEVEL with its item under the mouse highlighted."
@@ -472,30 +488,38 @@ Nothing is run; nil means the menu was cancelled, or had no items."
       (unwind-protect
           (lispm-ui-modal-with-raw-input
            (lambda ()
-             (push (lispm-ui-menu--level items x y align) levels)
+             ;; Paint the initial selection once.  A submenu still
+             ;; needs the loop to evaluate its supplier and open it.
+             (let* ((first (and (lispm-ui-modal-typed-p last-input-event)
+                                (lispm-ui-menu--step items nil 1)))
+                    (lispm-ui-menu--initial-highlight
+                     (and first (not (plist-get (nth first items) :submenu)) first)))
+               (push (lispm-ui-menu--level items x y align) levels))
              (lispm-ui-menu--loop (lambda () levels) (lambda (new) (setq levels new)))))
         (dolist (level levels)
-          (lispm-ui-popup-dispose (plist-get level :frame)))))))
+          (lispm-ui-popup-release-menu (plist-get level :frame)))))))
 
 (defalias 'lispm-ui-menu--coalesce-mouse-move #'lispm-ui-modal-coalesce-mouse-move)
 
+(defvar lispm-ui-menu-outside-click-function nil
+  "Function of DOWN and UP called when an outside click dismisses a menu.
+Bind this around a menu whose opener can handle a second click, for
+example on another menu bar title.  Both events have been consumed.
+The caller must check that they refer to the same control.  Neither
+a cancelled press nor a drag invokes this function.")
+
 (defun lispm-ui-menu--drain-outside-drag ()
-  "Consume drag and movement events after an outside mouse-down until release."
+  "Consume the rest of an outside press and return its click, if any."
   (when (not noninteractive)
-    (track-mouse
-      (while (let ((next (lispm-ui-modal-read)))
-               (cond ((or (null next)
-                          (lispm-ui-modal-mouse-up-p next)
-                          (lispm-ui-modal-cancel-p next)
-                          (eq next 'lispm-ui-touch-cancel))
-                      nil)
-                     ((or (mouse-movement-p next)
-                          (eq (car-safe next) 'drag-mouse-1)
-                          (memq next lispm-ui-modal-areas))
-                      t)
-                     (t
-                      (push next unread-command-events)
-                      nil)))))))
+    (let (next)
+      (while (progn
+               (setq next (lispm-ui-modal-read))
+               (or (mouse-movement-p next) (memq next lispm-ui-modal-areas))))
+      (cond ((lispm-ui-modal-mouse-up-p next)
+             (unless (memq 'drag (event-modifiers next)) next))
+            ((or (null next) (lispm-ui-modal-cancel-p next)
+                 (eq next 'lispm-ui-touch-cancel)) nil)
+            (t (push next unread-command-events) nil)))))
 
 (defun lispm-ui-menu--close-deeper-levels (level get set)
   "Close and dispose every open menu level deeper than LEVEL."
@@ -604,7 +628,9 @@ without entering it."
                   (highlight level (lispm-ui-menu--level-index event level))))
                ((lispm-ui-modal-mouse-down-p event)
                 (unless (under event)
-                  (lispm-ui-menu--drain-outside-drag)
+                  (when-let* ((release (lispm-ui-menu--drain-outside-drag))
+                              (handoff lispm-ui-menu-outside-click-function))
+                    (funcall handoff event release))
                   (throw 'done nil)))
                ((lispm-ui-modal-mouse-up-p event)
                 (when-let* ((level (under event))
@@ -623,6 +649,7 @@ without entering it."
 A menu the action pops up is its own, not a step of a menu bar walk."
   (when-let* ((action (and item (plist-get item :action))))
     (let ((lispm-ui-menu-bar-step nil)
+          (lispm-ui-menu-outside-click-function nil)
           (lispm-ui-menu-small nil)
           (lispm-ui-menu-parent nil)
           (lispm-ui-in-gui-action t))

@@ -91,6 +91,7 @@
                                    (lambda (&rest _) (widget-forward 1)))
                          :notify (lambda (widget &optional _child event)
                                    (unless (eq (car-safe event) 'before-change)
+                                     (lispm-ui-form--extend-text-end widget event)
                                      (when (eq type 'password)
                                        (lispm-ui-form--mask-password widget event))
                                      (lispm-ui-form--one-line widget)
@@ -267,12 +268,44 @@ when it was cut."
 
 ;;;; Field shaping & scrolling
 
+(defun lispm-ui-form--text-end (field)
+  "Return the end of FIELD's text, excluding its widget padding."
+  (if-let* ((end (widget-get field :lispm-text-end)))
+      (marker-position end)
+    (widget-field-text-end field)))
+
+(defun lispm-ui-form--literal-value (field)
+  "Return FIELD's text including any spaces preceding its padding."
+  (with-current-buffer (widget-field-buffer field)
+    (buffer-substring-no-properties (widget-field-start field)
+                                    (lispm-ui-form--text-end field))))
+
+(defun lispm-ui-form--track-text-end (field)
+  "Separate literal spaces in FIELD from fixed-width widget padding.
+Keep the marker before any padding the widget inserts, even when
+the user deletes the whole field including its padding."
+  (when (and (eq (widget-type field) 'editable-field)
+             (plist-get (widget-get field :lispm-form-props) :preserve-spaces)
+             (not (widget-get field :lispm-text-end)))
+    (let ((end (+ (widget-field-start field) (length (widget-get field :value)))))
+      (widget-put field :lispm-text-end (copy-marker end))
+      (widget-put field :value-get #'lispm-ui-form--literal-value))))
+
+(defun lispm-ui-form--extend-text-end (field event)
+  "Extend FIELD's literal value to include the text inserted by EVENT."
+  (when-let* ((marker (widget-get field :lispm-text-end))
+              ((eq (car-safe event) 'after-change))
+              (end (nth 2 event))
+              ((> end (marker-position marker))))
+    (set-marker marker (min end (widget-field-end field)))))
+
 (defun lispm-ui-form--shape ()
   "Shape the fields of the form in this buffer: each text field as wide as
 the form's fields, each text area a panel as wide, the form's keys
 working in each."
   (dolist (field widget-field-list)
     (lispm-ui-form--field-keys field)
+    (lispm-ui-form--track-text-end field)
     (pcase (widget-type field)
       ((or 'editable-field 'lispm-ui-form-password) (lispm-ui-form--shape-field field))
       ('text (lispm-ui-form--shape-area field)))))
@@ -302,8 +335,8 @@ to the right edge, the rest of it hidden, so that the field is one run
 of its face, framed once."
   (when (and (widget-field-start widget)
              (widget-field-end widget)
-             (widget-field-text-end widget)
-             (>= (widget-field-text-end widget) (1- (widget-field-end widget))))
+             (lispm-ui-form--text-end widget)
+             (>= (lispm-ui-form--text-end widget) (1- (widget-field-end widget))))
     (with-silent-modifications
       (save-excursion
         (goto-char (widget-field-end widget))
@@ -313,7 +346,7 @@ of its face, framed once."
       (widget-put widget :size (- (widget-field-end widget) (widget-field-start widget)))))
   (let* ((start (widget-field-start widget))
          (end (widget-field-end widget))
-         (text-end (widget-field-text-end widget))
+         (text-end (lispm-ui-form--text-end widget))
          (here (and start end (<= start (point) end)))
          ;; Blanks just typed are shown, though they end the text, until
          ;; point leaves them: they are as Emacs's widgets pad a field.
@@ -450,7 +483,7 @@ typed standing for itself, which Emacs's widgets take for none."
   (let ((start (widget-field-start field))
         (end (widget-field-end field)))
     (or (and start end (text-property-any start end 'lispm-ui-form-padding t))
-        (widget-field-text-end field))))
+        (lispm-ui-form--text-end field))))
 
 (defun lispm-ui-form--clamp-field-selection (field)
   "Clamp point and any active mark into one-line FIELD's editable text."
@@ -467,8 +500,9 @@ typed standing for itself, which Emacs's widgets take for none."
               ((memq (widget-type field) '(editable-field lispm-ui-form-password text))))
     field))
 
-(defun lispm-ui-form-select-field ()
-  "Select the whole value of the text field at point."
+(defun lispm-ui-form-select-field (&optional count)
+  "Select the first COUNT characters of the field at point.
+Select the whole value if COUNT is nil or exceeds the field length."
   (interactive)
   (when-let* ((field (lispm-ui-form--editable-field-at (point)))
               (start (widget-field-start field))
@@ -477,8 +511,8 @@ typed standing for itself, which Emacs's widgets take for none."
                          (goto-char (widget-field-end field))
                          (skip-chars-backward "\n" start)
                          (point))
-                     (widget-field-text-end field))))
-    (goto-char end)
+                     (lispm-ui-form--text-end field))))
+    (goto-char (if count (min end (+ start (max 0 count))) end))
     (lispm-ui-form--keep-point)
     (push-mark start t t)
     (activate-mark)

@@ -138,10 +138,12 @@ VALIDATE is called with `(VALUE PROPS)' -> error string or nil."
 
 (defun lispm-ui-form--ext-normalize (type props raw)
   "Normalize RAW via registered handler for TYPE and PROPS, or `no-handler'."
-  (if-let* ((spec (lispm-ui-form-type-spec type))
-            (fn (plist-get spec :normalize)))
-      (funcall fn raw props)
-    'no-handler))
+  (if (and (eq type 'text) (plist-get props :preserve-spaces) (stringp raw))
+      (unless (string-empty-p raw) raw)
+    (if-let* ((spec (lispm-ui-form-type-spec type))
+              (fn (plist-get spec :normalize)))
+        (funcall fn raw props)
+      'no-handler)))
 
 ;;;; Dirty / Touched / Errors / Reset / Sections
 

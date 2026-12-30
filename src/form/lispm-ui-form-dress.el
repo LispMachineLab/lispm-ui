@@ -59,7 +59,7 @@
 (declare-function lispm-ui-form-cancel "lispm-ui-form" ())
 (declare-function lispm-ui-form--first-field "lispm-ui-form" ())
 (declare-function lispm-ui-form--keep-point "lispm-ui-form-widgets" ())
-(declare-function lispm-ui-form-select-field "lispm-ui-form-widgets" ())
+(declare-function lispm-ui-form-select-field "lispm-ui-form-widgets" (&optional count))
 (declare-function lispm-ui--save-file-in-minibuffer "lispm-ui-ask" (title directory name))
 (declare-function evil-normal-state "ext:evil-states" (&optional arg))
 (defvar evil-local-mode)
@@ -69,8 +69,13 @@
 
 (defvar lispm-ui-form-select-initial nil
   "Bind non-nil around `lispm-ui-form-prompt' to select suggested text.
-Typing then replaces the suggestion.  Existing values normally start
-with the insertion point at the beginning of the field.")
+An integer selects that many initial characters, leaving any suffix
+intact.  Other non-nil values select the whole suggestion.  Typing
+then replaces just the selected text.")
+
+(defvar lispm-ui-form-preserve-spaces nil
+  "Bind non-nil around `lispm-ui-form-prompt' to keep literal text.
+Use this for file names whose leading and trailing spaces matter.")
 
 (defun lispm-ui-form-prop (prop &optional buffer)
   "Return the value of form property PROP in BUFFER, by default the current one."
@@ -436,7 +441,10 @@ TITLE, INIT-VAL, PASSWORD, CHOICE-PAIRS, REQUIRE-MATCH, VALIDATE,
 CHOOSE-DIRECTORY, BROWSE-BUTTONS, ON-PRESET and ON-CHANGE configure the
 field widgets."
   (let ((val-type (if password 'password 'text))
-        (change-prop (when on-change (list :on-change on-change))))
+        (change-prop (append (when on-change (list :on-change on-change))
+                             (when (and lispm-ui-form-preserve-spaces
+                                        (not password))
+                               '(:preserve-spaces t)))))
     (cond
      (choose-directory
       `((:value :type ,val-type :label ,title
@@ -544,9 +552,10 @@ Leave child controls, nested prompts and unrelated top-level frames alone."
 
 (defun lispm-ui-form--run-modal-buffer (buffer &optional select-initial)
   "Show modal form BUFFER, run `recursive-edit', and clean up on exit.
-If SELECT-INITIAL is non-nil, select the first text field's contents."
+SELECT-INITIAL follows `lispm-ui-form-select-initial'."
   (let ((orig-frame (selected-frame))
         (lispm-ui-form-select-initial nil)
+        (lispm-ui-form-preserve-spaces nil)
         (lispm-ui-form--active-modal buffer)
         (modal-frame nil)
         (modal-depth (1+ (recursion-depth)))
@@ -588,7 +597,9 @@ If SELECT-INITIAL is non-nil, select the first text field's contents."
           (with-current-buffer buffer
             (lispm-ui-form--first-field)
             (lispm-ui-form--keep-point)
-            (when select-initial (lispm-ui-form-select-field))
+            (when select-initial
+              (lispm-ui-form-select-field
+               (and (integerp select-initial) select-initial)))
             (when lispm-ui-current-palette
               (lispm-ui-form--follow)))
           (lispm-ui-without-gui-action
@@ -647,7 +658,8 @@ them.  Cancelling or closing the buffer signals `quit'."
                                        on-change)
   "Ask PROMPT in a modal `lispm-ui-form' dialog and return the string entered.
 INITIAL is the initial text in the field.  Bind `lispm-ui-form-select-initial'
-to select it for replacement.  DEFAULT is returned when the field
+to select it for replacement and `lispm-ui-form-preserve-spaces' to
+keep leading and trailing spaces.  DEFAULT is returned when the field
 is submitted empty.  PASSWORD masks the input as stars.  CHOICES,
 a list of strings, offers a pop-up menu of presets above the field (or
 alone when REQUIRE-MATCH is non-nil).  VALIDATE, a function of the

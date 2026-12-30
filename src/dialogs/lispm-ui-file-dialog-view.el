@@ -101,14 +101,21 @@ PART), PART `up', `down', `page-up', `page-down' or `thumb'; or nil."
       (pcase-let* ((`(,_ ,top ,_ ,height) (plist-get layout :scroll))
                    (bar (lispm-ui-scroll-layout height))
                    (at (- y top))
+                   (arrow (plist-get bar :arrow))
                    (thumb (lispm-ui-file-dialog--thumb dialog height)))
-        (cons 'scroll
-              (cond ((>= at (plist-get bar :down)) 'down)
-                    ((>= at (plist-get bar :up)) 'up)
-                    ((null thumb) nil)
-                    ((< at (car thumb)) 'page-up)
-                    ((>= at (+ (car thumb) (cdr thumb))) 'page-down)
-                    (t 'thumb))))))))
+        ;; Mac OS 9 puts both arrows below the track.  Other looks can
+        ;; put one above it, or leave only the track inside an outline.
+        (cl-flet ((inside (key size)
+                    (let ((start (plist-get bar key)))
+                      (and (<= start at) (< at (+ start size))))))
+          (when thumb
+            (cond ((inside :up arrow) '(scroll . up))
+                  ((inside :down arrow) '(scroll . down))
+                  ((inside :track (plist-get bar :track-length))
+                   (cons 'scroll
+                         (cond ((< at (car thumb)) 'page-up)
+                               ((>= at (+ (car thumb) (cdr thumb))) 'page-down)
+                               (t 'thumb))))))))))))
 
 (defun lispm-ui-file-dialog--thumb (dialog height)
   "Return the thumb of DIALOG's scroll bar HEIGHT tall, see

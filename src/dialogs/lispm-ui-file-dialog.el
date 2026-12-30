@@ -270,33 +270,33 @@ to the one chosen.  KEYBOARD says the keyboard asked: nothing is held."
   "Drag DIALOG's scroll bar thumb, in FRAME, held GRAB pixels below its top,
 the list following it, until the mouse rises."
   (pcase-let* ((`(,_ ,top ,_ ,height) (plist-get (lispm-ui-file-dialog--layout) :scroll))
-               (track (plist-get (lispm-ui-scroll-layout height) :track-length))
-               (count (length (lispm-ui-file-dialog--dialog-items dialog)))
-               (room (- count lispm-ui-file-dialog-rows)))
+               (bar (lispm-ui-scroll-layout height))
+               (track (plist-get bar :track))
+               (thumb (lispm-ui-file-dialog--thumb dialog height))
+               (travel (max 1 (- (plist-get bar :track-length) (cdr thumb))))
+               (room (- (length (lispm-ui-file-dialog--dialog-items dialog))
+                        lispm-ui-file-dialog-rows))
+               (origin (lispm-ui-file-dialog--dialog-top dialog)))
     (catch 'done
       (while t
-        (let ((event (lispm-ui-modal-read)))
-          (when (and (mouse-movement-p event) (not noninteractive))
-            (let (next)
-              (while (and (setq next (lispm-ui-modal-read 0))
-                          (mouse-movement-p next))
-                (setq event next))
-              (when next
-                (push next unread-command-events))))
-          (cond ((or (lispm-ui-modal-mouse-up-p event)
-                     (lispm-ui-modal-cancel-p event)
-                     (eq event 'lispm-ui-touch-cancel))
-                 (throw 'done nil))
-                ((mouse-movement-p event)
-                 (when-let* ((position (lispm-ui-modal-over event frame))
-                             (y (cdr (posn-x-y position)))
-                             (thumb (lispm-ui-file-dialog--thumb dialog height)))
-                   (let ((free (max 1 (- track (cdr thumb))))
-                         (old (lispm-ui-file-dialog--dialog-top dialog)))
-                     (lispm-ui-file-dialog--scroll-to
-                      dialog (round (* room (/ (float (- y top grab)) free))))
-                     (unless (= old (lispm-ui-file-dialog--dialog-top dialog))
-                       (lispm-ui-file-dialog--show frame dialog)))))))))))
+        (let* ((event (lispm-ui-modal-read))
+               (release (lispm-ui-modal-mouse-up-p event)))
+          (when (or (lispm-ui-modal-cancel-p event) (eq event 'lispm-ui-touch-cancel))
+            (throw 'done nil))
+          ;; A single image glyph may deliver just the press and release.
+          (when (or release (mouse-movement-p event))
+            (unless release
+              (setq event (lispm-ui-modal-coalesce-mouse-move event)))
+            (when-let* ((pos (lispm-ui-modal-over event frame))
+                        (y (cdr (posn-x-y pos))))
+              (let* ((at (- y top grab))
+                     ;; Several rows can map to one pixel.  Preserve the
+                     ;; exact row when the thumb returns to its origin.
+                     (row (if (= at (car thumb)) origin
+                            (round (* room (- at track)) travel))))
+                (when (and (lispm-ui-file-dialog--scroll-to dialog row) (not release))
+                  (lispm-ui-file-dialog--show frame dialog))))
+            (when release (throw 'done nil))))))))
 
 (defun lispm-ui-file-dialog--click (frame dialog event)
   "Do what mouse EVENT, a press, does in DIALOG, shown in FRAME.

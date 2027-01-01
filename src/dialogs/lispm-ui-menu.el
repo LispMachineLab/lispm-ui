@@ -757,12 +757,13 @@ When TARGET-PARENT is nil, walk up to FRAME's top-level ancestor frame."
                    (t (with-selected-window win (point)))))
          (vis (and (or (integerp pt) (markerp pt))
                    (pos-visible-in-window-p pt win t)))
-         (glyph-posn (and vis (posn-at-point pt win)))
+         (overlay-click (and start (posn-string start)))
+         (glyph-posn (and (not overlay-click) vis (posn-at-point pt win)))
          (posn (or glyph-posn start))
          (xy (and posn (posn-x-y posn)))
          (edges (window-inside-pixel-edges win))
          (drop (if glyph-posn
-                   (max 0 (- (if (lispm-ui-tty-p win) 1 lispm-ui-button-height)
+                   (max 0 (- (if (lispm-ui-tty-p (window-frame win)) 1 lispm-ui-button-height)
                              (lispm-ui-menu--clipped-top vis)))
                  0)))
     (when xy

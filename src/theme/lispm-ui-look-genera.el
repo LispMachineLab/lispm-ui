@@ -231,50 +231,28 @@
               :x (+ x 16) :y (+ y 19) :text-anchor "middle" :fill "#000000"
               :font-family "monospace" :font-size 8 :font-weight "bold")))
 
+(cl-defmethod lispm-ui-alert-geometry (width tty &context (lispm-ui-look (lispm-ui-genera-look genera)))
+  "Return Genera alert geometry for WIDTH, or the common cell geometry if TTY."
+  (if tty (cl-call-next-method)
+    (lispm-ui-alert--caption-geometry width lispm-ui-genera-alert-border)))
+
 (cl-defmethod lispm-ui-alert-layout (message detail buttons
                                              &context (lispm-ui-look (lispm-ui-genera-look genera)))
-  "Lay a 1-bit Genera notification box of MESSAGE, DETAIL and BUTTONS out."
-  (let* ((w lispm-ui-look-alert-width)
-         (border lispm-ui-genera-alert-border)
-         (gap 10)
-         (caption lispm-ui-title-bar-height)
-         (text-width (- w lispm-ui-look-alert-text-x 20))
-         (lines (lispm-ui-alert--wrap message text-width 'lispm-ui-title))
-         (details (and detail (lispm-ui-alert--wrap detail text-width 'lispm-ui-list)))
-         (body (+ border caption 16))
-         (text-bottom (+ body (* 16 (length lines))
-                         (if details (+ 6 (* 16 (length details))) 0)))
-         (top (+ (max text-bottom (+ body 32)) 16))
-         (ordered (lispm-ui-look-button-order buttons))
-         (widths (mapcar (lambda (button) (lispm-ui-look-push-button-width (car button))) ordered))
-         (total (+ (apply #'+ widths) (* gap (max 0 (1- (length ordered))))))
-         (x (/ (- w total) 2))
-         (placed nil))
-    (cl-mapc (lambda (button width)
-               (pcase-let ((`(,label ,value ,role) button))
-                 (push (list label value role x top width) placed)
-                 (setq x (+ x width gap))))
-             ordered widths)
-    (list :width w
-          :height (+ top lispm-ui-button-height 14 border)
-          :message lines :detail details
-          :buttons (seq-sort-by (lambda (button)
-                                  (seq-position buttons (nth 1 button)
-                                                (lambda (b value) (equal (nth 1 b) value))))
-                                #'< placed))))
+  "Lay out a Genera message box of MESSAGE, DETAIL and BUTTONS."
+  (lispm-ui-alert--centered-layout
+   message detail buttons lispm-ui-genera-alert-border
+   10 14))
 
 (cl-defmethod lispm-ui-draw-alert (palette icon message detail buttons pressed focused
                                            &context (lispm-ui-look (lispm-ui-genera-look genera)))
   "Return a 1-bit Genera notification dialog of ICON, MESSAGE, DETAIL and BUTTONS."
-  (let* ((layout (lispm-ui-alert-layout message detail buttons))
+  (let* ((layout (lispm-ui-alert--drawing-layout message detail buttons))
          (w (plist-get layout :width))
          (h (plist-get layout :height))
          (b lispm-ui-genera-alert-border)
-         (caption lispm-ui-title-bar-height)
          (svg (svg-create w h))
          (outline (plist-get palette :outline))
          (ground (plist-get palette :content))
-         (y (+ b caption 16))
          (title lispm-ui-look-alert-title)
          (header (lispm-ui-genera-draw-caption palette (- w b b) t title 8)))
     (lispm-ui-svg-paint svg 0 0 w h ground)
@@ -284,9 +262,9 @@
     (dom-set-attribute header 'x b)
     (dom-set-attribute header 'y b)
     (dom-append-child svg header)
-    (lispm-ui-genera--svg-alert-icon svg icon (+ b 16) y)
-    (lispm-ui-svg-alert-contents svg layout lispm-ui-look-alert-text-x y palette
-                                 pressed focused)
+    (lispm-ui-genera--svg-alert-icon svg icon (plist-get layout :icon-x) (plist-get layout :icon-y))
+    (lispm-ui-svg-alert-contents svg layout (plist-get layout :text-x)
+                                 (plist-get layout :text-y) palette pressed focused)
     svg))
 
 ;;;; 1-bit Controls and Scroll Bars

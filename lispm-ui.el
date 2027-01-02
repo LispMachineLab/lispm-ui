@@ -114,6 +114,8 @@
 ;;   lispm-ui-popup.el  panels popped up over a frame, in child frames
 ;;   lispm-ui-field.el  the minibuffer of a window drawn inside another,
 ;;                      a field at the bottom of the window
+;;   lispm-ui-algebra.el  layout constraints on S-expressions
+;;   lispm-ui-alert-plan.el  checked alert geometry
 ;;   lispm-ui-alert.el  alerts, drawn
 ;;   lispm-ui-menu.el   menus, drawn, and choices shown in them
 ;;   lispm-ui-file-dialog.el
@@ -210,6 +212,8 @@
 (require 'lispm-ui-popup)
 (require 'lispm-ui-overlay)
 (require 'lispm-ui-field)
+(require 'lispm-ui-algebra)
+(require 'lispm-ui-alert-plan)
 (require 'lispm-ui-alert)
 (require 'lispm-ui-menu)
 (require 'lispm-ui-look-presets)

@@ -457,6 +457,23 @@ The first face naming it wins, as in Emacs's own merging."
           (throw 'found value))))
     nil))
 
+(defun lispm-ui-svg-run-size (faces face)
+  "Return the SVG font size of a run with FACES layered over FACE."
+  (let* ((base (face-attribute face :height nil t))
+         (scale (seq-reduce (lambda (size face)
+                              (let ((h (cond ((consp face) (plist-get face :height))
+                                             ((and (symbolp face) (facep face))
+                                              (face-attribute face :height nil t)))))
+                                (if (floatp h) (* size h) size)))
+                            (ensure-list faces) 1.0)))
+    (* scale (/ (if (numberp base) base 120) 10.0))))
+
+(defun lispm-ui-svg-image-run-size (image width)
+  "Return the displayed size of IMAGE measured at WIDTH by Emacs."
+  (pcase-let* ((`(,iw . ,ih) (lispm-ui--image-size image))
+               (w (if (> width 0) width iw)))
+    (cons w (round (* ih (/ (float w) (max 1 iw)))))))
+
 (defun lispm-ui-svg-content (svg content x top height color face)
   "Draw CONTENT, a string as Emacs would show it, on SVG from X.
 Its runs are centred in the HEIGHT rows from TOP: words and icon glyphs
@@ -480,9 +497,7 @@ Return the x where CONTENT ends."
          (image
           ;; As wide as Emacs lays it out, which `image-size' can exceed
           ;; on a display that scales images up.
-          (pcase-let* ((`(,iw . ,ih) (lispm-ui--image-size image))
-                       (w (if (> width 0) width iw))
-                       (h (round (* ih (/ (float w) (max 1 iw))))))
+          (pcase-let ((`(,w . ,h) (lispm-ui-svg-image-run-size image width)))
             (lispm-ui-svg-emacs-image svg image x (+ top (/ (- height h) 2)) w h)))
          ;; A stretch of space, or text shown as something else.
          ((or (eq (car-safe display) 'space) (stringp display)))
@@ -490,14 +505,7 @@ Return the x where CONTENT ends."
           (let* ((faces (get-text-property 0 'face run))
                  (own (remove face (lispm-ui--face-list (get-text-property start 'face given))))
                  (family (lispm-ui--face-attribute faces :family))
-                 (base (face-attribute face :height nil t))
-                 (scale (seq-reduce (lambda (size face)
-                                      (let ((h (cond ((consp face) (plist-get face :height))
-                                                     ((and (symbolp face) (facep face))
-                                                      (face-attribute face :height nil t)))))
-                                        (if (floatp h) (* size h) size)))
-                                    (ensure-list faces) 1.0))
-                 (size (* scale (/ (if (numberp base) base 120) 10.0)))
+                 (size (lispm-ui-svg-run-size faces face))
                  (bold (memq (lispm-ui--face-attribute faces :weight)
                              '(semi-bold bold extra-bold ultra-bold heavy black)))
                  (synthetic (and bold (display-graphic-p)

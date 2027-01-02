@@ -1,66 +1,44 @@
 #+title: LispM UI
+#+startup: content
 
 #+HTML: <p align="center"><a href="https://github.com/LispMachineLab/lispm-ui/actions/workflows/test.yml"><img src="https://github.com/LispMachineLab/lispm-ui/actions/workflows/test.yml/badge.svg" alt="test" /></a></p>
+#+HTML: <p align="center"><a href="https://lispm.ai">Website</a> · <a href="https://github.com/LispMachineLab/lispm">LispM</a> · <a href="https://github.com/LispMachineLab/lispm-agent">LispM Agent</a> · <a href="https://github.com/LispMachineLab/lispm-store">App Store</a></p>
 
-The classic-style interface that LispM and its applications are drawn with, in any Emacs 30.1 or
-later, graphical or on a text terminal: its controls, forms, alerts, menus and dialogs, and the
-keys that work every one of them from the keyboard alone.  An application requires it and looks
-the same wherever it is shown, on LispM's desktop or in plain Emacs.  In code, the prefix is
-~lispm-ui-~.
+Classic-style UI controls, forms, alerts, menus, dialogs, and retro OS looks (Mac OS 9,
+Symbolics Genera, Windows 3.2, and Dracula) drawn inside any GNU Emacs 30.1+, graphical or on a
+text terminal.  Every widget works from the keyboard alone.  An application requires ~lispm-ui~
+and looks the same wherever it runs, on LispM's desktop or in plain Emacs.  In code, the prefix
+is ~lispm-ui-~.
+
+#+HTML: <p align="center"><img src="https://lispm.ai/assets/blog/turning-emacs-into-a-lisp-machine-for-ai-agents/ui-os9.webp" alt="LispM UI Mac OS 9 appearance dialog with tabs, radio buttons, group box, and window chrome inside GNU Emacs" width="880" /></p>
+
+#+HTML: <table><tr><td align="center" width="33%"><img src="https://lispm.ai/assets/screenshots/theme-genera.webp" alt="Symbolics Genera monochrome Lisp Machine look in GNU Emacs" /><br /><sub><b>Symbolics Genera</b> (monochrome)</sub></td><td align="center" width="33%"><img src="https://lispm.ai/assets/screenshots/theme-win3.webp" alt="Windows 3.2 navy and VGA grey look in GNU Emacs" /><br /><sub><b>Windows 3.2</b> (VGA grey)</sub></td><td align="center" width="33%"><img src="https://lispm.ai/assets/video/terminal-desktop.jpg" alt="LispM UI running inside a text terminal" /><br /><sub><b>Text Terminal</b> (keyboard fallback)</sub></td></tr></table>
+
+* Quick start
+
+Install in any GNU Emacs 30.1+ from git (or install the full desktop with =curl -fsSL https://lispm.ai/install.sh | sh=):
+
+#+begin_src emacs-lisp
+(package-vc-install "https://github.com/LispMachineLab/lispm-ui")
+#+end_src
+
+An application names it in =Package-Requires= as ~(lispm-ui "0.14.0")~ and requires ~lispm-ui~,
+~lispm-kit~, ~lispm-prebuilt~, or ~lispm-sdk~.  Package activation automatically registers =src/=
+and all its subdirectories on ~load-path~.
+
+#+begin_src emacs-lisp
+(require 'lispm-ui)
+
+(lispm-ui-form "New Character"
+  '((title :type text :label "Name" :required t)
+    (avatar :type picture :label "Picture")
+    (soul :type text-area :label "Soul" :lines 6))
+  :submit "Create"
+  :on-submit (lambda (values) (message "%S" values)))
+#+end_src
 
 The [[file:skills/lispm-ui/SKILL.md][LispM UI skill]] walks coding agents through building an independent Emacs
 application, checking its graphical and terminal views, and packaging it for distribution.
-
-* What it holds
-
-| =lispm-ui-base.el=    | where it is; whether a frame is a text terminal, where controls are drawn in text; lengths in pixels, counted in cells there |
-| =lispm-ui-frp.el=     | functional reactive signals, derived behaviors, transactional batches, effects, and event streams                        |
-| =lispm-ui-spotlight.el= | reactive multi-actor buffer spotlights, sweep-line interval composition, and fading overlays                           |
-| =lispm-ui-annotate.el=  | semantic inline text span annotations and diagnostics styled from design tokens                                        |
-| =lispm-ui-stage.el=   | reactive adaptive multi-pane stage layout and click-to-zoom window reconciliation                                        |
-| =lispm-ui-scene-layout.el= | persistent spatial layout allocation, pod packing, orthogonal routing, and validated state I/O                    |
-| =lispm-ui-scene-sprites.el= | pixel portraits, room interiors, avatar caching, and SVG sprite primitives                                      |
-| =lispm-ui-scene.el=   | immutable scene frame composition, SVG/text spatial rendering, and pure coordinate hit-testing                           |
-| =lispm-ui-sheet.el=   | property-sheet headers, portrait chips, wrapping action buttons, and tab strips                                          |
-| =lispm-ui-i18n.el=    | the language its words are shown in, and their translations, =i18n/=                                                     |
-| =lispm-ui-palette.el= | the colours it draws in, derived from the colour theme, and its faces                                                    |
-| =lispm-ui-look.el=    | the looks it draws in, each the forms of one system's interface, and families of looks drawn alike                      |
-| =lispm-ui-text.el=    | text laid out in pixels: widths, fitting with an ellipsis, aligning, breaking lines, Chinese and Japanese type          |
-| =lispm-ui-draw.el=    | what it draws with: SVG primitives, text and pictures drawn as Emacs shows them, and the cache of drawn images          |
-| =lispm-ui-raster.el=  | pictures drawn in text, in block characters, and as PNGs, for text terminals                                            |
-| =lispm-ui-icons.el=   | icons found by name: an interface's own, through a hook, and those its alerts and file dialog show                      |
-| =lispm-ui-controls.el= | its controls: push buttons and the default one's ring, pop-up menus, bevel buttons, radio buttons, check boxes, group boxes and tabs |
-| =lispm-ui-list.el=    | lists' column headings, the column sorted by pushed in, and disclosure triangles                                      |
-| =lispm-ui-scroll.el=  | scroll bars: where the thumb stands for what shows, and the bar drawn                                                  |
-| =lispm-ui-window.el=  | windows' title bars, laid out and drawn, as a dialog's title                                                           |
-| =lispm-ui-modal.el=   | what its modal panels share: reading events without quitting, what each key does, focus rings, holding a control pressed |
-| =lispm-ui-ask.el=     | asking a person: an alert, a question to agree to, a choice, a file                                                      |
-| =lispm-ui-popup.el=   | panels popped up over a frame, in child frames, holding their size                                                      |
-| =lispm-ui-field.el=   | the minibuffer of a window drawn inside another, a field at the bottom of the window                                    |
-| =lispm-ui-alert.el=   | alerts, drawn as Mac OS 9 drew them, or in text on a text terminal                                                      |
-| =lispm-ui-menu.el=    | menus, drawn as Mac OS 9 drew them, submenus beside their items; choices shown in one                                   |
-| =lispm-ui-file-dialog.el= | the dialog choosing a file: a folder's list, the usual places, the files chosen lately, a picture's preview       |
-| =lispm-ui-form-ext.el= | Form 2.0 open field registry, 9 rich widgets (`switch`, `slider`, `combobox`, `tags`, `repeater`, etc.), inline/async validation, dirty/reset, collapsible sections |
-| =lispm-ui-form.el=    | forms, written as data                                                                                                   |
-| =lispm-ui-frp-async.el= | reactive resources (`loading`/`ok`/`error`), rate-limited streams, and slice stores                                      |
-| =lispm-ui-tokens.el=  | semantic color roles, WCAG AA/AAA contrast helpers, spacing, radius, and typography faces                                |
-| =lispm-ui-icons-catalog.el= | 52 built-in 16×16 stroke vector UI icons with theme-aware tinting                                                   |
-| =lispm-ui-view.el=    | UI buffer hygiene base mode (`lispm-ui-view-mode`), focus cycling, and scroll preservation                              |
-| =lispm-ui-figure.el=  | interactive images beside or above styled text, with a text alternative on terminals                                    |
-| =lispm-ui-layout.el=  | compositional `vstack`, `hstack`, `card`, `grid`, `toolbar`, `footer-bar`, and multi-pane `lispm-ui-split`               |
-| =lispm-ui-controls-extra.el= | semantic buttons (`primary`/`ghost`/`destructive`), switch, slider, stepper, segmented control, tristate checkbox  |
-| =lispm-ui-input.el=   | embeddable read-only-buffer TextInput, Combobox, and TagInput with IME & selection-replace semantics                     |
-| =lispm-ui-feedback.el= | progress bars, single shared spinner timer, skeleton, badge, avatar, empty state, banner, and toast queue                |
-| =lispm-ui-overlay.el= | viewport-aware popover, async/modal dialog, slide-over drawer, and fuzzy Command Palette                                 |
-| =lispm-ui-data.el=    | virtualized ListView, sortable DataTable, TreeView, Accordion, and KV property sheet                                     |
-| =lispm-ui-rich.el=    | pagination, breadcrumb, wizard stepper, markdown, and unified/inline diff views                                          |
-| =lispm-kit.el=        | an application's commands declared once (=lispm-kit-commands.el=) and its words in the language spoken (=lispm-kit-i18n.el=, =lispm-kit-i18n-check.el=) |
-| =lispm-kit-app.el=    | declarative App Kit 2.0 shell (=lispm-kit-define-app=), routing, `.eld` persistence, Command Palette & lifecycle hooks  |
-| =lispm-prebuilt.el=   | native modules and programs of LispM's packages, downloaded, SHA-256 checked, and loaded                                 |
-| =lispm-llm-provider.el= | shared LLM backend config, async completion transport, and model setup form                                            |
-| =lispm-sdk.el=        | unified LispM application SDK entry point requiring =lispm-ui=, =lispm-prebuilt=, and =lispm-llm-provider=               |
-
-The root =lispm-ui.el= is the package entry point; all implementation modules live under =src/= organized by layer (=core/=, =theme/=, =render/=, =layout/=, =widgets/=, =dialogs/=, =form/=, =scene/=, =kit/=, =sdk/=).  Package activation (or loading =lispm-ui.el=) automatically registers =src/= and all its subdirectories on ~load-path~.  =lispm-ui.el= loads the UI and Kit parts; =lispm-prebuilt=, =lispm-llm-provider=, and =lispm-sdk= load when required.  This repository is the canonical source for =lispm-ui=, =lispm-kit=, =lispm-prebuilt=, and =lispm-sdk= (the standalone =lispm-kit= and =lispm-prebuilt= repositories are archived; Finder now lives in the desktop shell's built-in applications).
 
 * Controls
 
@@ -211,19 +189,6 @@ program's words; LispM UI keeps only its catalogs, =i18n/=.  A program says its 
 (add-hook 'lispm-ui-language-functions (lambda () my-language))
 #+end_src
 
-* Installing it
-
-LispM installs it, and its App Store installs it before the applications that need it.
-Elsewhere, from git:
-
-#+begin_src emacs-lisp
-(package-vc-install "https://github.com/LispMachineLab/lispm-ui")
-#+end_src
-
-An application names it in its =Package-Requires=, as ~(lispm-ui "0.14.0")~, and requires the part
-it uses (~lispm-ui~, ~lispm-kit~, ~lispm-prebuilt~, or ~lispm-sdk~).  Package activation registers
-=src/= and all its subdirectories on ~load-path~.
-
 * Design System 2.0, Form 2.0 & App Kit (~lispm-kit-define-app~)
 
 Custom apps can compose complete UI views out of layout primitives (~lispm-ui-vstack~,
@@ -280,6 +245,57 @@ points (plain interactive commands or ~lispm-kit-define-app~ apps) with an
 embedded GNU Emacs 30.1+ runtime, isolated ~load-path~, bundled resources, and
 per-app writable state.  See [[file:PACKAGING.org][PACKAGING.org]] for manifest format, batch build
 commands, and macOS Developer ID signing and notarization instructions.
+
+* Module reference
+
+| =lispm-ui-base.el=    | where it is; whether a frame is a text terminal, where controls are drawn in text; lengths in pixels, counted in cells there |
+| =lispm-ui-frp.el=     | functional reactive signals, derived behaviors, transactional batches, effects, and event streams                        |
+| =lispm-ui-spotlight.el= | reactive multi-actor buffer spotlights, sweep-line interval composition, and fading overlays                           |
+| =lispm-ui-annotate.el=  | semantic inline text span annotations and diagnostics styled from design tokens                                        |
+| =lispm-ui-stage.el=   | reactive adaptive multi-pane stage layout and click-to-zoom window reconciliation                                        |
+| =lispm-ui-scene-layout.el= | persistent spatial layout allocation, pod packing, orthogonal routing, and validated state I/O                    |
+| =lispm-ui-scene-sprites.el= | pixel portraits, room interiors, avatar caching, and SVG sprite primitives                                      |
+| =lispm-ui-scene.el=   | immutable scene frame composition, SVG/text spatial rendering, and pure coordinate hit-testing                           |
+| =lispm-ui-sheet.el=   | property-sheet headers, portrait chips, wrapping action buttons, and tab strips                                          |
+| =lispm-ui-i18n.el=    | the language its words are shown in, and their translations, =i18n/=                                                     |
+| =lispm-ui-palette.el= | the colours it draws in, derived from the colour theme, and its faces                                                    |
+| =lispm-ui-look.el=    | the looks it draws in, each the forms of one system's interface, and families of looks drawn alike                      |
+| =lispm-ui-text.el=    | text laid out in pixels: widths, fitting with an ellipsis, aligning, breaking lines, Chinese and Japanese type          |
+| =lispm-ui-draw.el=    | what it draws with: SVG primitives, text and pictures drawn as Emacs shows them, and the cache of drawn images          |
+| =lispm-ui-raster.el=  | pictures drawn in text, in block characters, and as PNGs, for text terminals                                            |
+| =lispm-ui-icons.el=   | icons found by name: an interface's own, through a hook, and those its alerts and file dialog show                      |
+| =lispm-ui-controls.el= | its controls: push buttons and the default one's ring, pop-up menus, bevel buttons, radio buttons, check boxes, group boxes and tabs |
+| =lispm-ui-list.el=    | lists' column headings, the column sorted by pushed in, and disclosure triangles                                      |
+| =lispm-ui-scroll.el=  | scroll bars: where the thumb stands for what shows, and the bar drawn                                                  |
+| =lispm-ui-window.el=  | windows' title bars, laid out and drawn, as a dialog's title                                                           |
+| =lispm-ui-modal.el=   | what its modal panels share: reading events without quitting, what each key does, focus rings, holding a control pressed |
+| =lispm-ui-ask.el=     | asking a person: an alert, a question to agree to, a choice, a file                                                      |
+| =lispm-ui-popup.el=   | panels popped up over a frame, in child frames, holding their size                                                      |
+| =lispm-ui-field.el=   | the minibuffer of a window drawn inside another, a field at the bottom of the window                                    |
+| =lispm-ui-alert.el=   | alerts, drawn as Mac OS 9 drew them, or in text on a text terminal                                                      |
+| =lispm-ui-menu.el=    | menus, drawn as Mac OS 9 drew them, submenus beside their items; choices shown in one                                   |
+| =lispm-ui-file-dialog.el= | the dialog choosing a file: a folder's list, the usual places, the files chosen lately, a picture's preview       |
+| =lispm-ui-form-ext.el= | Form 2.0 open field registry, 9 rich widgets (`switch`, `slider`, `combobox`, `tags`, `repeater`, etc.), inline/async validation, dirty/reset, collapsible sections |
+| =lispm-ui-form.el=    | forms, written as data                                                                                                   |
+| =lispm-ui-frp-async.el= | reactive resources (`loading`/`ok`/`error`), rate-limited streams, and slice stores                                      |
+| =lispm-ui-tokens.el=  | semantic color roles, WCAG AA/AAA contrast helpers, spacing, radius, and typography faces                                |
+| =lispm-ui-icons-catalog.el= | 52 built-in 16×16 stroke vector UI icons with theme-aware tinting                                                   |
+| =lispm-ui-view.el=    | UI buffer hygiene base mode (`lispm-ui-view-mode`), focus cycling, and scroll preservation                              |
+| =lispm-ui-figure.el=  | interactive images beside or above styled text, with a text alternative on terminals                                    |
+| =lispm-ui-layout.el=  | compositional `vstack`, `hstack`, `card`, `grid`, `toolbar`, `footer-bar`, and multi-pane `lispm-ui-split`               |
+| =lispm-ui-controls-extra.el= | semantic buttons (`primary`/`ghost`/`destructive`), switch, slider, stepper, segmented control, tristate checkbox  |
+| =lispm-ui-input.el=   | embeddable read-only-buffer TextInput, Combobox, and TagInput with IME & selection-replace semantics                     |
+| =lispm-ui-feedback.el= | progress bars, single shared spinner timer, skeleton, badge, avatar, empty state, banner, and toast queue                |
+| =lispm-ui-overlay.el= | viewport-aware popover, async/modal dialog, slide-over drawer, and fuzzy Command Palette                                 |
+| =lispm-ui-data.el=    | virtualized ListView, sortable DataTable, TreeView, Accordion, and KV property sheet                                     |
+| =lispm-ui-rich.el=    | pagination, breadcrumb, wizard stepper, markdown, and unified/inline diff views                                          |
+| =lispm-kit.el=        | an application's commands declared once (=lispm-kit-commands.el=) and its words in the language spoken (=lispm-kit-i18n.el=, =lispm-kit-i18n-check.el=) |
+| =lispm-kit-app.el=    | declarative App Kit 2.0 shell (=lispm-kit-define-app=), routing, `.eld` persistence, Command Palette & lifecycle hooks  |
+| =lispm-prebuilt.el=   | native modules and programs of LispM's packages, downloaded, SHA-256 checked, and loaded                                 |
+| =lispm-llm-provider.el= | shared LLM backend config, async completion transport, and model setup form                                            |
+| =lispm-sdk.el=        | unified LispM application SDK entry point requiring =lispm-ui=, =lispm-prebuilt=, and =lispm-llm-provider=               |
+
+The root =lispm-ui.el= is the package entry point; all implementation modules live under =src/= organized by layer (=core/=, =theme/=, =render/=, =layout/=, =widgets/=, =dialogs/=, =form/=, =scene/=, =kit/=, =sdk/=).  Package activation (or loading =lispm-ui.el=) automatically registers =src/= and all its subdirectories on ~load-path~.  =lispm-ui.el= loads the UI and Kit parts; =lispm-prebuilt=, =lispm-llm-provider=, and =lispm-sdk= load when required.  This repository is the canonical source for =lispm-ui=, =lispm-kit=, =lispm-prebuilt=, and =lispm-sdk= (the standalone =lispm-kit= and =lispm-prebuilt= repositories are archived; Finder now lives in the desktop shell's built-in applications).
 
 * Testing
 

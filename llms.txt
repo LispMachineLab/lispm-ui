@@ -164,10 +164,36 @@ children with gaps. A canvas accepts explicit coordinates. Only a stack
 permits overlap. `lispm-ui-algebra-hit` checks front to back and returns
 the capturing id, respecting blocking layers and excluding focus rings.
 
-Built-in Alert popups validate the theme's layout before opening. The
-checked plan supplies both the drawing and the hit targets. Unbroken
-words wrap at glyph boundaries. Each line and button must then fit.
-Alert roles are nil, `default` or `cancel`, with at most one of each named role.
+## Alert declarations
+
+`lispm-ui-alert-spec` expands the current look into data. The root column
+contains the icon and paragraphs in one row and the buttons in another.
+A flexible spacer separates independent actions. Button ids follow logical
+order even when a theme draws the default first.
+
+```emacs-lisp
+(let* ((spec (lispm-ui-alert-spec 'caution "Save changes?" "This file has changed."
+                                  '(("Cancel" 0 cancel) ("Save" 1 default))))
+       (plan (lispm-ui-alert-plan spec)))
+  (lispm-ui-alert-render plan lispm-ui-current-palette nil 1))
+```
+
+The planner first combines intrinsic widths, gaps and padding. Children
+with `:width fill` share spare row width or take the full inner width of
+a column. Paragraphs wrap at their assigned width before the planner
+computes heights. Each line must fit its line box. A violation aborts
+the redraw before it can replace the previous image or hit targets.
+
+Pass a measurement function as the second argument of `lispm-ui-alert-plan`
+to test a saved declaration without a display. It takes text and a face
+token and returns a pair of width and height in the declared unit.
+For terminals, pass t as the final argument of `lispm-ui-alert-spec`.
+Render under the same look and font settings. A popup automatically
+rebuilds its plan when inputs change. `lispm-ui-alert-plan-hit` takes
+the same plan and a point. `lispm-ui-alert-layout` remains a compatibility
+view. A new look supplies `lispm-ui-alert-style` and paints a checked plan
+via `lispm-ui-alert-render-svg`. Alert roles are nil, `default` or `cancel`,
+with at most one of each named role.
 
 ## Menus
 

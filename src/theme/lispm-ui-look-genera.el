@@ -231,22 +231,15 @@
               :x (+ x 16) :y (+ y 19) :text-anchor "middle" :fill "#000000"
               :font-family "monospace" :font-size 8 :font-weight "bold")))
 
-(cl-defmethod lispm-ui-alert-geometry (width tty &context (lispm-ui-look (lispm-ui-genera-look genera)))
-  "Return Genera alert geometry for WIDTH, or the common cell geometry if TTY."
+(cl-defmethod lispm-ui-alert-style (tty &context (lispm-ui-look (lispm-ui-genera-look genera)))
+  "Declare the Genera alert style, using common terminal constraints if TTY."
   (if tty (cl-call-next-method)
-    (lispm-ui-alert--caption-geometry width lispm-ui-genera-alert-border)))
+    (lispm-ui-alert-caption-style lispm-ui-genera-alert-border 10 14)))
 
-(cl-defmethod lispm-ui-alert-layout (message detail buttons
-                                             &context (lispm-ui-look (lispm-ui-genera-look genera)))
-  "Lay out a Genera message box of MESSAGE, DETAIL and BUTTONS."
-  (lispm-ui-alert--centered-layout
-   message detail buttons lispm-ui-genera-alert-border
-   10 14))
-
-(cl-defmethod lispm-ui-draw-alert (palette icon message detail buttons pressed focused
+(cl-defmethod lispm-ui-alert-render-svg (plan palette pressed focused
                                            &context (lispm-ui-look (lispm-ui-genera-look genera)))
-  "Return a 1-bit Genera notification dialog of ICON, MESSAGE, DETAIL and BUTTONS."
-  (let* ((layout (lispm-ui-alert--drawing-layout message detail buttons))
+  "Render the checked PLAN with PALETTE, PRESSED and FOCUSED."
+  (let* ((layout (lispm-ui-alert-plan-layout plan))
          (w (plist-get layout :width))
          (h (plist-get layout :height))
          (b lispm-ui-genera-alert-border)
@@ -262,7 +255,7 @@
     (dom-set-attribute header 'x b)
     (dom-set-attribute header 'y b)
     (dom-append-child svg header)
-    (lispm-ui-genera--svg-alert-icon svg icon (plist-get layout :icon-x) (plist-get layout :icon-y))
+    (lispm-ui-genera--svg-alert-icon svg (plist-get layout :icon) (plist-get layout :icon-x) (plist-get layout :icon-y))
     (lispm-ui-svg-alert-contents svg layout (plist-get layout :text-x)
                                  (plist-get layout :text-y) palette pressed focused)
     svg))

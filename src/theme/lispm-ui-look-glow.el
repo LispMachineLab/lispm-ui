@@ -339,11 +339,11 @@
                  :fill (lispm-ui-glow--on hot)
                  :font-family font :font-size 18 :font-weight "bold")))))
 
-(cl-defmethod lispm-ui-draw-alert (palette icon message detail buttons pressed focused
+(cl-defmethod lispm-ui-alert-render-svg (plan palette pressed focused
                                            &context (lispm-ui-look (lispm-ui-look-family glow)))
   "Return a glowing alert of ICON, MESSAGE, DETAIL and BUTTONS, in PALETTE."
-  (let* ((layout (lispm-ui-alert--drawing-layout message detail buttons))
-         (w (or (plist-get layout :width) lispm-ui-alert-width))
+  (let* ((layout (lispm-ui-alert-plan-layout plan))
+         (w (plist-get layout :width))
          (h (plist-get layout :height))
          (svg (lispm-ui-glow--create w h))
          (c 10)
@@ -364,7 +364,7 @@
     (let ((stripes (lispm-ui-glow--node svg 'g :fill hot :fill-opacity 0.7)))
       (cl-loop for x from (+ c 4) below (- w 8) by 8
                do (lispm-ui-glow--path stripes (format "M%s,4 h4 l-3,5 h-4 Z" (+ x 3)))))
-    (lispm-ui-glow--svg-alert-icon svg icon (plist-get layout :icon-x)
+    (lispm-ui-glow--svg-alert-icon svg (plist-get layout :icon) (plist-get layout :icon-x)
                                    (plist-get layout :icon-y) palette)
     (lispm-ui-svg-alert-contents svg layout (plist-get layout :text-x)
                                  (plist-get layout :text-y) palette pressed focused

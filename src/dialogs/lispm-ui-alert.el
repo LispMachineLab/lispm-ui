@@ -215,22 +215,31 @@ holding the keyboard."
 (defvar *lispm-ui-alert--drawing* nil
   "A pair of alert inputs and the checked plan for one paint call.")
 
+(defun lispm-ui-alert--input-text (text)
+  "Snapshot TEXT along with the metrics of any named faces it uses."
+  (when text
+    (let (metrics)
+      (dolist (interval (object-intervals text))
+        (when-let* ((faces (plist-get (nth 2 interval) 'face)))
+          (dolist (face (lispm-ui--face-list faces))
+            (when-let* ((name (if (symbolp face) face (plist-get face :inherit)))
+                        (font (lispm-ui-text-face-metrics name)))
+              (push font metrics)))))
+      (cons (lispm-ui-alert--copy-text text) metrics))))
+
 (defun lispm-ui-alert--inputs (message detail buttons tty)
   "Snapshot MESSAGE, DETAIL, BUTTONS and font metrics, in cells if TTY.
 Keep opaque button values by identity, separate from mutable labels."
   (cons
-   (list (copy-sequence message) (copy-sequence detail)
+   (list (lispm-ui-alert--input-text message) (lispm-ui-alert--input-text detail)
          (mapcar (pcase-lambda (`(,label ,_ . ,attrs))
-                   (cons (copy-sequence label) (copy-sequence attrs)))
+                   (cons (lispm-ui-alert--input-text label) (copy-sequence attrs)))
                  buttons)
          tty lispm-ui-look lispm-ui-palette-generation
          (if tty (copy-tree lispm-ui-text-cell)
            (list (frame-terminal) (frame-parameter nil 'font)
                  (bound-and-true-p text-scale-mode-amount)
-                 (mapcar (lambda (face)
-                           (mapcar (lambda (key) (face-attribute face key nil t))
-                                   '(:family :height :weight :slant :width)))
-                         '(lispm-ui-title lispm-ui-list)))))
+                 (mapcar #'lispm-ui-text-face-metrics '(lispm-ui-title lispm-ui-list)))))
    (mapcar #'cadr buttons)))
 
 (defun lispm-ui-alert--same-inputs-p (before after)

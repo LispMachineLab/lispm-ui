@@ -130,6 +130,29 @@
     (should-not events)
     (should-not (frame-live-p popup))))
 
+(defun lispm-ui-alert-graphical--reject-redraw ()
+  "Keep the live popup and its original hit targets on a failed redraw."
+  (let* ((style (list :height 1.0))
+         (message (propertize "OK" 'face style))
+         (buttons '(("Save" 0 default)))
+         (frame (lispm-ui-alert-open 'note message buttons))
+         (buffer (window-buffer (frame-root-window frame)))
+         (image (get-text-property 1 'display buffer))
+         (plan (frame-parameter frame 'lispm-ui-alert-plan))
+         (button (car (plist-get (lispm-ui-alert-plan-layout plan) :buttons))))
+    (unwind-protect
+        (progn
+          (setf (plist-get style :height) 4.0)
+          (let ((error (should-error
+                        (lispm-ui-alert--draw frame 'note message nil buttons nil 0)
+                        :type 'lispm-ui-constraint-error)))
+            (should (equal (plist-get (cadr error) :path) '(alert message 0)))
+            (should (eq (plist-get (cadr error) :rule) 'height)))
+          (should (eq plan (frame-parameter frame 'lispm-ui-alert-plan)))
+          (should (eq image (get-text-property 1 'display buffer)))
+          (should (eq 0 (lispm-ui-alert-plan-hit plan (nth 3 button) (nth 4 button)))))
+      (lispm-ui-popup-dispose frame))))
+
 (condition-case err
     (progn
       (require 'lispm-ui)
@@ -138,13 +161,14 @@
       (dolist (look '(classic win3 os2 genera phosphor neon))
         (lispm-ui-look-apply look)
         (should (lispm-ui-popup-graphic-p))
+        (lispm-ui-alert-graphical--reject-redraw)
         (pcase-dolist (`(,message ,detail ,buttons)
                        '(("Save changes?" "File has changed." (("Cancel" cancel cancel) ("Save" save default)))
                          ("保存更改？" "文件已更改。" (("取消" cancel cancel) ("保存" save default)))))
           (princ (format "Alert %s %s\n" look message) #'external-debugging-output)
           (lispm-ui-alert-graphical--exercise message detail buttons '(tab ?\s) 'cancel)
           (lispm-ui-alert-graphical--exercise message detail buttons '(tab down-mouse-1 mouse-1) 'save)))
-      (princ "PASS Alert focus, hit testing, redraw, rejected overlap and label swap\n" #'external-debugging-output)
+      (princ "PASS Alert focus, hit testing, redraw, rejected redraw, overlap and label swap\n" #'external-debugging-output)
       (kill-emacs 0))
   (error
    (princ (format "FAIL Alert %S\n" err) #'external-debugging-output)

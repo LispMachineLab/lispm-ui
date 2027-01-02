@@ -137,15 +137,25 @@
                 right (max right start-x))))
       (cons right height))))
 
+(defun lispm-ui-alert--copy-text (text)
+  "Copy TEXT and the mutable face specifications held by its intervals."
+  (when text
+    (let ((copy (copy-sequence text)))
+      (pcase-dolist (`(,start ,end ,props) (object-intervals text))
+        (when-let* ((faces (plist-get props 'face))
+                    ((consp faces)))
+          (put-text-property start end 'face (copy-tree faces) copy)))
+      copy)))
+
 (defun lispm-ui-alert--snapshot (layout geometry width)
   "Copy drawing fields of LAYOUT, preserving each answer's identity.
 Always replace previously computed GEOMETRY and WIDTH on revalidation."
   (append geometry
           (list :width width :height (plist-get layout :height)
-                :message (mapcar #'copy-sequence (plist-get layout :message))
-                :detail (mapcar #'copy-sequence (plist-get layout :detail))
+                :message (mapcar #'lispm-ui-alert--copy-text (plist-get layout :message))
+                :detail (mapcar #'lispm-ui-alert--copy-text (plist-get layout :detail))
                 :buttons (mapcar (lambda (button)
-                                   (cons (copy-sequence (car button))
+                                   (cons (lispm-ui-alert--copy-text (car button))
                                          (copy-sequence (cdr button))))
                                  (plist-get layout :buttons)))))
 

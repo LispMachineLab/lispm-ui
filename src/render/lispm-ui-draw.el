@@ -269,7 +269,8 @@ left clear.  A run of one colour along a row is drawn as one rectangle."
 A family without a bold face of its own, as Geneva, is drawn so; its
 bold text then runs exactly as wide as its regular, which a real bold
 face hardly ever does."
-  (with-memoization (gethash (list lispm-ui-palette-generation 'synthetic face)
+  (with-memoization (gethash (list lispm-ui-palette-generation 'synthetic face
+                                   (lispm-ui-text-face-metrics face))
                              lispm-ui--svg-fonts)
     (let ((sample "Don’t Save Cancel OK")
           (spec (if (symbolp face) (list :inherit face) face)))
@@ -301,7 +302,9 @@ itself, drawing every glyph a second time half a pixel to the right;
 :synthetic is then non-nil and labels are drawn the same way, so a label
 drawn as SVG is as heavy as the titles and menus Emacs draws beside it."
   (let ((face (or face 'lispm-ui-title)))
-    (with-memoization (gethash (cons lispm-ui-palette-generation face)
+    (with-memoization (gethash (list lispm-ui-palette-generation face
+                                     (lispm-ui-current-language)
+                                     (lispm-ui-text-face-metrics face))
                                lispm-ui--svg-fonts)
       (let* ((family (face-attribute face :family nil t))
              (height (face-attribute face :height nil t))

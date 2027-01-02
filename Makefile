@@ -6,12 +6,17 @@ LOAD_FLAGS := $(addprefix -L ,$(SRC_DIRS))
 FILES = lispm-ui.el $(wildcard src/*/*.el)
 EXAMPLES = $(wildcard examples/*.el)
 
-.PHONY: all test lint compile i18n golden gallery
+.PHONY: all test test-algebra-ui lint compile i18n golden gallery
 
 all: test lint compile
 
 test:
 	$(EMACS) -Q --batch $(LOAD_FLAGS) -l test/lispm-ui-test-suite.el -f ert-run-tests-batch-and-exit
+
+# A live X display is needed: xvfb-run -a -s '-screen 0 1280x900x24' make test-algebra-ui
+test-algebra-ui:
+	@set -e; home=$$(mktemp -d); trap 'rm -rf "$$home"' EXIT; \
+	HOME="$$home" $(EMACS) -Q $(LOAD_FLAGS) -l test/lispm-ui-alert-graphical.el
 
 lint:
 	$(EMACS) -Q --batch -L . -l test/lispm-ui-layout-lint-test.el -f ert-run-tests-batch-and-exit

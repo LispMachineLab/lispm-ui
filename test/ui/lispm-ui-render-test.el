@@ -175,7 +175,8 @@ as it did, once a palette, for a family of nil."
         (cl-letf (((symbol-function 'display-graphic-p) #'always))
           (lispm-ui-svg-content (svg-create 100 20) (propertize "Save" 'face 'bold)
                                 0 0 20 "#000000" 'lispm-ui-list)
-          (should-not (eq (gethash (list lispm-ui-palette-generation 'synthetic 'default)
+          (should-not (eq (gethash (list lispm-ui-palette-generation 'synthetic 'default
+                                         (lispm-ui-text-face-metrics 'default))
                                    lispm-ui--svg-fonts 'none)
                           'none))
           (should-not (string-search "Invalid face attribute"

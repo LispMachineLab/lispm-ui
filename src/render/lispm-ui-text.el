@@ -80,6 +80,13 @@ Assumes HOLDS is monotonic: true at LOW and false above the threshold."
       (dolist (k victims)
         (remhash k lispm-ui-text--width-cache)))))
 
+(defun lispm-ui-text-face-metrics (face)
+  "Return the effective font attributes of named FACE used by layout caches.
+A face may be edited without changing the current palette or its generation."
+  (when (and (symbolp face) (facep face))
+    (mapcar (lambda (key) (face-attribute face key nil t))
+            '(:family :foundry :height :weight :slant :width))))
+
 (defun lispm-ui-text-width (text &optional face)
   "Return the width in pixels of TEXT shown in its faces, FACE beneath them.
 On a text terminal, in cells."
@@ -91,8 +98,7 @@ On a text terminal, in cells."
       (let* ((key (list text face (frame-terminal) (frame-parameter nil 'font)
                         (bound-and-true-p lispm-ui-palette-generation)
                         (bound-and-true-p lispm-ui-look)
-                        (and (symbolp face) (facep face)
-                             (face-attribute face :height nil t))
+                        (lispm-ui-text-face-metrics (or face 'default))
                         (symbol-function 'string-pixel-width)))
              (cached (gethash key lispm-ui-text--width-cache)))
         (or cached

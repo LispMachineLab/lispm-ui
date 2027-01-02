@@ -144,6 +144,57 @@ selected frame, or in text on a text terminal whose Emacs shows child frames, as
 own way sets `lispm-ui-alert-function`, `lispm-ui-choose-function` or
 `lispm-ui-choose-file-function`.
 
+## Algebraic UI
+
+`lispm-ui-algebra-plan` checks a data-only S-expression with a caller-supplied
+measurement function. The same tree can be tested without a live buffer.
+
+```emacs-lisp
+(lispm-ui-algebra-plan
+ '(row :id actions :gap (px 8) :width (at-most (px 100))
+       :children ((icon :width (exact (px 16)) :height (exact (px 16)))
+                  (button :id save :value "Save" :inset (px 12))))
+ :measure (lambda (text _face) (cons (* 8 (length text)) 16)))
+```
+
+This row needs 80 px. At 14 px per character it needs 104 px and signals
+`lispm-ui-constraint-error` with `(:path (actions) :rule width :required 104 :available 100)`.
+Use `:unit 'cell` with cell lengths on terminals. Rows and columns lay out
+children with gaps. A canvas accepts explicit coordinates. Only a stack
+permits overlap. `lispm-ui-algebra-hit` checks front to back and returns
+the capturing id, respecting blocking layers and excluding focus rings.
+
+## Alert declarations
+
+`lispm-ui-alert-spec` expands the current look into data. The root column
+contains the icon and paragraphs in one row and the buttons in another.
+A flexible spacer separates independent actions. Button ids follow logical
+order even when a theme draws the default first.
+
+```emacs-lisp
+(let* ((spec (lispm-ui-alert-spec 'caution "Save changes?" "This file has changed."
+                                  '(("Cancel" 0 cancel) ("Save" 1 default))))
+       (plan (lispm-ui-alert-plan spec)))
+  (lispm-ui-alert-render plan lispm-ui-current-palette nil 1))
+```
+
+The planner first combines intrinsic widths, gaps and padding. Children
+with `:width fill` share spare row width or take the full inner width of
+a column. Paragraphs wrap at their assigned width before the planner
+computes heights. Each line must fit its line box. A violation aborts
+the redraw before it can replace the previous image or hit targets.
+
+Pass a measurement function as the second argument of `lispm-ui-alert-plan`
+to test a saved declaration without a display. It takes text and a face
+token and returns a pair of width and height in the declared unit.
+For terminals, pass t as the final argument of `lispm-ui-alert-spec`.
+Render under the same look and font settings. A popup automatically
+rebuilds its plan when inputs change. `lispm-ui-alert-plan-hit` takes
+the same plan and a point. `lispm-ui-alert-layout` remains a compatibility
+view. A new look supplies `lispm-ui-alert-style` and paints a checked plan
+via `lispm-ui-alert-render-svg`. Alert roles are nil, `default` or `cancel`,
+with at most one of each named role.
+
 ## Menus
 
 `lispm-ui-menu` pops up a menu of items, plists of `:label`, `:action`, `:enabled`, `:checked`,
@@ -266,6 +317,8 @@ commands, and macOS Developer ID signing and notarization instructions.
 | `lispm-ui-ask.el`     | asking a person: an alert, a question to agree to, a choice, a file                                                      |
 | `lispm-ui-popup.el`   | panels popped up over a frame, in child frames, holding their size                                                      |
 | `lispm-ui-field.el`   | the minibuffer of a window drawn inside another, a field at the bottom of the window                                    |
+| `lispm-ui-algebra.el` | S-expression layout constraints and hit testing |
+| `lispm-ui-alert-plan.el` | checked Alert geometry for GUI and TTY |
 | `lispm-ui-alert.el`   | alerts, drawn as Mac OS 9 drew them, or in text on a text terminal                                                      |
 | `lispm-ui-menu.el`    | menus, drawn as Mac OS 9 drew them, submenus beside their items; choices shown in one                                   |
 | `lispm-ui-file-dialog.el` | the dialog choosing a file: a folder's list, the usual places, the files chosen lately, a picture's preview       |
@@ -294,6 +347,8 @@ The root `lispm-ui.el` is the package entry point; all implementation modules li
 ## Testing
 
 `make test compile` runs the tests and byte-compiles the sources, warnings counted as errors.
+`xvfb-run -a -s '-screen 0 1280x900x24' make test-algebra-ui` exercises real
+Alert child frames with graphical Emacs, SVG support and CJK fonts on Linux.
 `make i18n` lists the messages each catalog lacks, and those it holds that the code no longer
 gives.  The palettes, drawings and lines LispM UI makes are those LispM's desktop made before
 they moved here, which `test/golden.eld` keeps: `make golden LISPM_DESKTOP`… LISPM_AGENT=…= writes

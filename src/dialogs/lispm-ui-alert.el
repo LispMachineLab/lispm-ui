@@ -34,8 +34,7 @@
 ;; `lispm-ui-alert-default' shows one, as `lispm-ui-alert' asks it to;
 ;; on a text terminal it is text, see `lispm-ui-alert--text', and where
 ;; no popup can be shown it is asked in the minibuffer.  A look draws
-;; alerts its own way with methods of `lispm-ui-draw-alert' and
-;; `lispm-ui-alert-layout'.
+;; alerts with methods of `lispm-ui-alert-style' and `lispm-ui-alert-render-svg'.
 
 ;;; Code:
 
@@ -47,100 +46,53 @@
 (require 'lispm-ui-palette)
 (require 'lispm-ui-text)
 (require 'lispm-ui-draw)
+(require 'lispm-ui-look)
+(require 'lispm-ui-window)
 (require 'lispm-ui-raster)
 (require 'lispm-ui-icons)
 (require 'lispm-ui-controls)
 (require 'lispm-ui-modal)
 (require 'lispm-ui-ask)
 (require 'lispm-ui-popup)
-
-(defconst lispm-ui-alert-width 364
-  "Width in pixels of an alert inside its outline, Mac OS 9's.")
-
-(defconst lispm-ui-alert-text-x 79
-  "Pixels from an alert's inside left edge to its message: 80 from its outline.")
-
-(defconst lispm-ui-alert-button-gap 10
-  "Pixels between neighbouring buttons of an alert, ring to outline.")
+(require 'lispm-ui-alert-plan)
 
 (defun lispm-ui-alert-wrap (text width &optional face)
-  "Return TEXT broken into lines no wider than WIDTH pixels in FACE.
-Lines break between words, or between the characters of Chinese and
-Japanese; a word wider than WIDTH stands alone."
-  (lispm-ui-text-wrap
+  "Wrap TEXT at WIDTH pixels in FACE.
+Prefer word breaks, then glyph boundaries for a word wider than WIDTH."
+  (lispm-ui-alert--wrap-lines
    text (lambda (line) (<= (lispm-ui-text-width line face) width))))
 
 (defalias 'lispm-ui-alert--wrap #'lispm-ui-alert-wrap)
 
 (cl-defgeneric lispm-ui-alert-layout (message detail buttons)
-  "Return where an alert of MESSAGE, DETAIL and BUTTONS draws its parts.
-The value is a plist: :height of the alert inside its outline, and its
-:width where it is not `lispm-ui-alert-width',
-:message and :detail as lists of lines, and :buttons as (LABEL VALUE
-ROLE X Y WIDTH).  Laid out as Mac OS 9 laid out its alerts: the caution,
-stop or note icon at the top left, the message to its right in the
-system font, the detail under it; the default button at the bottom
-right, Cancel to its left, and a button such as Don't Save, which comes
-before Cancel, standing apart at the left, under the message.  Where
-the buttons' words are too long for Mac OS 9's width, as in a longer
-language, the alert is just wide enough for those standing apart to
-stay clear of the others."
-  (let* ((layout (lispm-ui-alert--layout-at lispm-ui-alert-width message detail buttons))
-         (overlap (plist-get layout :overlap)))
-    (if (<= overlap 0)
-        layout
-      (append (list :width (+ lispm-ui-alert-width overlap))
-              (lispm-ui-alert--layout-at (+ lispm-ui-alert-width overlap)
-                                         message detail buttons)))))
+  "Project the checked Alert plan for MESSAGE, DETAIL and BUTTONS in pixels.
+Return :height, optional :width, wrapped :message and :detail, and :buttons
+in logical order as (LABEL VALUE ROLE X Y WIDTH)."
+  (lispm-ui-alert--legacy-layout (lispm-ui-alert--plan 'note message detail buttons nil)))
 
-(defun lispm-ui-alert--layout-at (w message detail buttons)
-  "Return the layout of an alert W pixels wide, as
-`lispm-ui-alert-layout' does, with :overlap, the pixels its
-buttons standing apart come too close to the others, if any."
-  (let* ((text-width (- w lispm-ui-alert-text-x 20))
-         (lines (lispm-ui-alert--wrap message text-width 'lispm-ui-title))
-         (details (and detail (lispm-ui-alert--wrap detail text-width 'lispm-ui-list)))
-         (text-bottom (+ 15 (* 16 (length lines)) (if details (+ 6 (* 16 (length details))) 0)))
-         (top (+ (max text-bottom 47) 29))
-         (cancel (seq-position buttons 'cancel (lambda (button role) (eq (nth 2 button) role))))
-         (apart (lambda (index) (and cancel (< index cancel) (null (nth 2 (nth index buttons))))))
-         (placed nil)
-         (right-start w)
-         (apart-end 0))
-    ;; The buttons at the right, from the right: the default's ring three
-    ;; pixels about it and twelve from the edge.
-    (let ((right (- w 13)) (previous nil))
-      (dolist (index (number-sequence (1- (length buttons)) 0 -1))
-        (unless (funcall apart index)
-          (pcase-let* ((`(,label ,value ,role) (nth index buttons))
-                       (width (lispm-ui-push-button-width label))
-                       (ring (if (eq role 'default) 3 0)))
-            (when previous
-              (setq right (- right lispm-ui-alert-button-gap 1)))
-            (push (list label value role (- right ring width -1) top width) placed)
-            (setq right-start (min right-start (- right ring width -1 ring)))
-            (setq right (- right ring width -1 ring) previous t)))))
-    ;; Those standing apart, from the message's left.
-    (let ((left (- lispm-ui-alert-text-x 4)))
-      (seq-do-indexed
-       (lambda (button index)
-         (when (funcall apart index)
-           (pcase-let* ((`(,label ,value ,role) button)
-                        (width (lispm-ui-push-button-width label)))
-             (push (list label value role left top width) placed)
-             (setq apart-end (+ left width)
-                   left (+ left width lispm-ui-alert-button-gap)))))
-       buttons))
-    (list :height (+ top lispm-ui-button-height 15)
-          ;; Those apart keep twice the gap between buttons from Cancel;
-          ;; even without any, the right-hand buttons must not pass x=16.
-          :overlap (if (> apart-end 0)
-                       (- (+ apart-end (* 2 lispm-ui-alert-button-gap)) right-start)
-                     (max 0 (- 16 right-start)))
-          :message lines :detail details
-          :buttons (seq-sort-by (lambda (button) (seq-position buttons (nth 1 button)
-                                                               (lambda (b value) (equal (nth 1 b) value))))
-                                #'< placed))))
+(defun lispm-ui-alert--legacy-lines (layout)
+  "Compose previously wrapped lines in LAYOUT for the legacy SVG helper."
+  (let* ((columns
+          (cl-loop for key in '(:message :detail)
+                   for kind in '(message detail)
+                   for face in '(lispm-ui-title lispm-ui-list)
+                   for lines = (plist-get layout key)
+                   when (or lines (eq kind 'message))
+                   collect `(column :id ,kind :children
+                                    ,(cl-loop for line in lines
+                                              collect `(text :value ,line :face ,face
+                                                             :height (exact (px ,lispm-ui-alert-line-height)))))))
+         (tree (lispm-ui-algebra-plan
+                `(column :gap (px ,lispm-ui-alert-detail-gap) :children ,columns)
+                :measure #'lispm-ui-alert--measure))
+         kind result)
+    (lispm-ui-algebra-walk
+     tree (lambda (node x y)
+            (if (eq (lispm-ui-algebra-node-tag node) 'text)
+                (push (list kind (lispm-ui-algebra-node-value node)
+                            x y (lispm-ui-algebra-node-height node)) result)
+              (setq kind (lispm-ui-algebra-node-id node)))))
+    (nreverse result)))
 
 (defun lispm-ui-svg-alert-contents (svg layout x y palette pressed focused &optional detail-color)
   "Draw on SVG what LAYOUT places, see `lispm-ui-alert-layout':
@@ -148,132 +100,114 @@ the message from X, Y in the system font, the detail six pixels under it
 in the list's, in DETAIL-COLOR, by default PALETTE's text colour, and the
 buttons.  PRESSED and FOCUSED are values of buttons, held down or
 holding the keyboard."
-  (dolist (line (plist-get layout :message))
-    (lispm-ui-svg-content svg line x y 16 (plist-get palette :text) 'lispm-ui-title)
-    (setq y (+ y 16)))
-  (when (plist-get layout :detail)
-    (setq y (+ y 6))
-    (dolist (line (plist-get layout :detail))
-      (lispm-ui-svg-content svg line x y 16 (or detail-color (plist-get palette :text))
-                            'lispm-ui-list)
-      (setq y (+ y 16))))
+  (let ((dx (- x (or (plist-get layout :text-x) 0)))
+        (dy (- y (or (plist-get layout :text-y) 0))))
+    (pcase-dolist (`(,kind ,line ,left ,top ,height)
+                   (if (plist-member layout :lines) (plist-get layout :lines)
+                     (lispm-ui-alert--legacy-lines layout)))
+      (lispm-ui-svg-content svg line (+ dx left) (+ dy top) height
+                            (or (and (eq kind 'detail) detail-color) (plist-get palette :text))
+                            (if (eq kind 'message) 'lispm-ui-title 'lispm-ui-list))))
   (pcase-dolist (`(,label ,value ,role ,x ,top ,width) (plist-get layout :buttons))
     (lispm-ui-svg-push-button svg x top palette label width
                               :state (and pressed (equal pressed value) 'pressed)
                               :default (eq role 'default)
                               :focused (and focused (equal focused value)))))
 
+(defun lispm-ui-alert--input-text (text)
+  "Snapshot TEXT along with the metrics of any named faces it uses."
+  (when text
+    (let (metrics)
+      (dolist (interval (object-intervals text))
+        (when-let* ((faces (plist-get (nth 2 interval) 'face)))
+          (dolist (face (lispm-ui--face-list faces))
+            (when-let* ((name (if (symbolp face) face (plist-get face :inherit)))
+                        (font (lispm-ui-text-face-metrics name)))
+              (push font metrics)))))
+      (cons (lispm-ui-algebra-copy-text text) metrics))))
+
+(defun lispm-ui-alert--inputs (message detail buttons tty &optional icon)
+  "Snapshot MESSAGE, DETAIL, BUTTONS, ICON and font metrics, in cells if TTY.
+Keep opaque button values by identity, separate from mutable labels."
+  (cons
+   (list (lispm-ui-alert--input-text message) (lispm-ui-alert--input-text detail)
+         (mapcar (pcase-lambda (`(,label ,_ . ,attrs))
+                   (cons (lispm-ui-alert--input-text label) (copy-sequence attrs)))
+                 buttons)
+         tty icon lispm-ui-look lispm-ui-palette-generation (lispm-ui-alert-style tty)
+         (if tty (copy-tree lispm-ui-text-cell)
+           (list (frame-terminal) (frame-parameter nil 'font)
+                 (bound-and-true-p text-scale-mode-amount)
+                 (mapcar #'lispm-ui-text-face-metrics '(lispm-ui-title lispm-ui-list)))))
+   (mapcar #'cadr buttons)))
+
+(defun lispm-ui-alert--same-inputs-p (before after)
+  "Return non-nil if BEFORE and AFTER allow reusing the same checked plan."
+  (and (equal-including-properties (car before) (car after))
+       (cl-every #'eq (cdr before) (cdr after))))
+
 (cl-defgeneric lispm-ui-draw-alert (palette icon message detail buttons pressed focused)
-  "Return an SVG of an alert of ICON, MESSAGE, DETAIL and BUTTONS, in PALETTE.
-It is drawn as Mac OS 9 drew its alerts, inside the outline the alert's
-frame draws: a light red ring lit along the top and left and darker along
-the bottom and right, then a white line and a grey one, round a grey
-body; the parts placed by `lispm-ui-alert-layout'.  PRESSED is the VALUE
-of the button held down, FOCUSED that of the one the keyboard is on."
-  (let* ((layout (lispm-ui-alert-layout message detail buttons))
-         (w (or (plist-get layout :width) lispm-ui-alert-width))
+  "Draw ICON, MESSAGE, DETAIL and BUTTONS in PALETTE with PRESSED and FOCUSED."
+  (lispm-ui-alert--paint (lispm-ui-alert--plan icon message detail buttons nil)
+                         palette pressed focused))
+
+(cl-defgeneric lispm-ui-alert-render-svg (plan palette pressed focused)
+  "Paint a checked PLAN using PALETTE, PRESSED and FOCUSED."
+  (let* ((layout (lispm-ui-alert-plan-layout plan))
+         (w (plist-get layout :width))
          (h (plist-get layout :height))
          (svg (svg-create w h))
-         (grey (lambda (level) (lispm-ui-grey palette level)))
-         (y 15))
+         (grey (lambda (level) (lispm-ui-grey palette level))))
     (lispm-ui-svg-fill svg 0 0 w h (plist-get palette :alert-dark))
     (lispm-ui-svg-fill svg 0 0 (1- w) (1- h) (plist-get palette :alert))
     (lispm-ui-svg-fill svg 1 1 (- w 2) (- h 2) (funcall grey #x99))
     (lispm-ui-svg-fill svg 1 1 (- w 3) (- h 3) (funcall grey #xFF))
     (lispm-ui-svg-fill svg 2 2 (- w 4) (- h 4) (funcall grey #xDD))
-    (lispm-ui-svg-icon svg (lispm-ui-icon-file icon) 25 15 32)
-    (lispm-ui-svg-alert-contents svg layout lispm-ui-alert-text-x y palette
-                                 pressed focused)
+    (lispm-ui-svg-icon svg (lispm-ui-icon-file (plist-get layout :icon))
+                       (plist-get layout :icon-x) (plist-get layout :icon-y)
+                       (plist-get layout :icon-width))
+    (lispm-ui-svg-alert-contents svg layout (plist-get layout :text-x)
+                                 (plist-get layout :text-y) palette pressed focused)
     svg))
-
-(defconst lispm-ui-text-alert-width 64
-  "Width in cells of an alert on a text terminal, inside its outline.")
-
-(defconst lispm-ui-alert--text-icon-size 16
-  "Size in pixels of an alert's icon on a text terminal, 2 by 4 pixels a
-cell.")
-
-(defconst lispm-ui-alert--text-x 13
-  "Cells from an alert's inside left edge to its message, on a text terminal.")
 
 (defun lispm-ui-alert--text-button-width (label)
   "Return the width in cells of a push button reading LABEL on a text terminal."
   (string-width (lispm-ui-text-button (concat " " label " "))))
 
 (defun lispm-ui-alert--text-layout (message detail buttons)
-  "Return where an alert of MESSAGE, DETAIL and BUTTONS draws its parts on a
-text terminal, in cells, as `lispm-ui-alert-layout' does:
-the icon at the top left, the message beside it, the detail a line under
-it, and the buttons on the last line but one, the default at the right,
-Cancel to its left, and a button such as Don't Save, which comes before
-Cancel, standing apart under the message.  The alert widens where the
-buttons would not fit."
-  (let* ((cancel (seq-position buttons 'cancel (lambda (button role) (eq (nth 2 button) role))))
-         (apart (lambda (index) (and cancel (< index cancel) (null (nth 2 (nth index buttons))))))
-         (x lispm-ui-alert--text-x)
-         (widths (mapcar (lambda (button) (lispm-ui-alert--text-button-width (car button))) buttons))
-         (needed (+ x (apply #'+ (mapcar (lambda (w) (+ w 2)) widths)) 2))
-         (w (max lispm-ui-text-alert-width needed))
-         (text-width (- w x 2))
-         (lines (lispm-ui-alert--wrap message text-width 'lispm-ui-title))
-         (details (and detail (lispm-ui-alert--wrap detail text-width 'lispm-ui-list)))
-         ;; Under the message and the detail, and under the icon.
-         (top (+ 1 (max (+ (length lines) (if details (1+ (length details)) 0))
-                        (cdr (lispm-ui-text-size lispm-ui-alert--text-icon-size)))
-                 1))
-         (placed nil))
-    (let ((right (- w 2)))
-      (dolist (index (number-sequence (1- (length buttons)) 0 -1))
-        (unless (funcall apart index)
-          (pcase-let ((`(,label ,value ,role) (nth index buttons))
-                      (width (nth index widths)))
-            (setq right (- right width))
-            (push (list label value role right top width) placed)
-            (setq right (- right 2))))))
-    (let ((left x))
-      (seq-do-indexed (lambda (button index)
-                        (when (funcall apart index)
-                          (pcase-let ((`(,label ,value ,role) button))
-                            (push (list label value role left top (nth index widths)) placed)
-                            (setq left (+ left (nth index widths) 2)))))
-                      buttons))
-    (list :width w :height (+ top 2) :message lines :detail details
-          :buttons (seq-sort-by (lambda (button) (seq-position buttons (nth 1 button)
-                                                               (lambda (b value) (equal (nth 1 b) value))))
-                                #'< placed))))
+  "Project the checked Alert plan for MESSAGE, DETAIL and BUTTONS in cells."
+  (lispm-ui-alert--legacy-layout (lispm-ui-alert--plan 'note message detail buttons t)))
 
 (defun lispm-ui-alert-text (icon message detail buttons pressed focused)
   "Return an alert of ICON, MESSAGE, DETAIL and BUTTONS on a text terminal.
-Laid out by `lispm-ui-alert--text-layout'.  The icon is a mark in the
-alert colour; the button the keyboard is on is underlined; PRESSED and
-FOCUSED are as `lispm-ui-draw-alert' takes them."
-  (let* ((layout (lispm-ui-alert--text-layout message detail buttons))
+Highlight the buttons identified by PRESSED and FOCUSED."
+  (lispm-ui-alert--paint (lispm-ui-alert--plan icon message detail buttons t)
+                         lispm-ui-current-palette pressed focused))
+
+(defun lispm-ui-alert--render-text (plan pressed focused)
+  "Paint terminal PLAN with the given PRESSED and FOCUSED values."
+  (let* ((layout (lispm-ui-alert-plan-layout plan))
          (w (plist-get layout :width))
-         (x lispm-ui-alert--text-x)
+         (icon-x (plist-get layout :icon-x))
+         (icon-y (plist-get layout :icon-y))
          (rows (make-vector (plist-get layout :height) nil))
-         (row 1))
+         (icon (plist-get layout :icon)))
     (cl-flet ((put (row column string)
                 (aset rows row (cons (cons column string) (aref rows row)))))
       (if-let* ((picture (or (when lispm-ui-tty-image-function
-                               (let ((size (lispm-ui-text-size lispm-ui-alert--text-icon-size)))
-                                 (funcall lispm-ui-tty-image-function 'icon (symbol-name icon) nil
-                                          (car size) (cdr size))))
+                               (funcall lispm-ui-tty-image-function 'icon (symbol-name icon) nil
+                                        (plist-get layout :icon-width) (plist-get layout :icon-height)))
                              (lispm-ui-icon-picture
                               (symbol-name icon) lispm-ui-alert--text-icon-size nil
                               (lispm-ui-color :chrome)))))
-          (seq-do-indexed (lambda (line index) (put (1+ index) 3 line)) picture)
-        (put 1 3 (propertize (concat " " (pcase icon ('stop "×") ('note "i") (_ "!")) " ")
-                             'face `(:foreground ,(lispm-ui-color :highlight-text)
-                                                 :background ,(lispm-ui-color :alert-dark)
-                                                 :weight bold))))
-      (dolist (line (plist-get layout :message))
-        (put row x (propertize line 'face 'lispm-ui-title))
-        (setq row (1+ row)))
-      (when (plist-get layout :detail)
-        (setq row (1+ row))
-        (dolist (line (plist-get layout :detail))
-          (put row x line)
-          (setq row (1+ row))))
+          (seq-do-indexed (lambda (line index) (put (+ icon-y index) icon-x line)) picture)
+        (put icon-y icon-x
+             (propertize (concat " " (pcase icon ('stop "×") ('note "i") (_ "!")) " ")
+                         'face `(:foreground ,(lispm-ui-color :highlight-text)
+                                             :background ,(lispm-ui-color :alert-dark)
+                                             :weight bold))))
+      (pcase-dolist (`(,kind ,line ,left ,top ,_) (plist-get layout :lines))
+        (put top left (if (eq kind 'message) (propertize line 'face 'lispm-ui-title) line)))
       (pcase-dolist (`(,label ,value ,role ,left ,top ,_) (plist-get layout :buttons))
         (let ((button (lispm-ui-text-button
                        (concat " " label " ") (and pressed (equal pressed value) 'pressed) (eq role 'default))))
@@ -288,45 +222,89 @@ FOCUSED are as `lispm-ui-draw-alert' takes them."
                    (concat line (make-string (max 0 (- w column)) ?\s))))
                rows "\n")))
 
+(defun lispm-ui-alert--paint (plan palette pressed focused)
+  "Paint a current PLAN using PALETTE, PRESSED and FOCUSED without layout."
+  (if (eq (lispm-ui-alert-plan-kind plan) 'terminal)
+      (let ((lispm-ui-current-palette palette))
+        (lispm-ui-alert--render-text plan pressed focused))
+    (lispm-ui-alert-render-svg plan palette pressed focused)))
+
+(defun lispm-ui-alert-render (plan palette &optional pressed focused)
+  "Render a saved PLAN using PALETTE as SVG or terminal text.
+Check the current metrics against the saved slots before painting.
+PRESSED and FOCUSED affect only paint.  Live popups already invalidate
+stale plans when the inputs or effective fonts change."
+  (unless (eq (lispm-ui-alert-plan-look plan) lispm-ui-look)
+    (lispm-ui-algebra-reject '(alert) 'look (lispm-ui-alert-plan-look plan) lispm-ui-look))
+  (unless (eq (lispm-ui-alert-plan-kind plan) 'terminal)
+    (lispm-ui-algebra-walk
+     (lispm-ui-alert-plan-tree plan)
+     (lambda (node _x _y)
+       (when (memq (lispm-ui-algebra-node-tag node) '(text button))
+         (let* ((size (lispm-ui-alert--metrics
+                       (lispm-ui-algebra-node-value node) (lispm-ui-algebra-node-face node)))
+                (w (+ (car size) (* 2 (or (lispm-ui-algebra-node-inset node) 0))))
+                (h (cdr size))
+                (path (lispm-ui-algebra-node-path node)))
+           (when (> h (lispm-ui-algebra-node-height node))
+             (lispm-ui-algebra-reject path 'height h (lispm-ui-algebra-node-height node)))
+           (when (> w (lispm-ui-algebra-node-width node))
+             (lispm-ui-algebra-reject path 'width w (lispm-ui-algebra-node-width node))))))))
+  (lispm-ui-alert--paint plan palette pressed focused))
+
 (defalias 'lispm-ui-alert--text #'lispm-ui-alert-text)
 
-(defun lispm-ui-alert--layout (message detail buttons)
-  "Return the layout of an alert of MESSAGE, DETAIL and BUTTONS: in pixels,
-see `lispm-ui-alert-layout', or in cells on a text terminal,
-see `lispm-ui-alert--text-layout'."
-  (if (lispm-ui-tty-p)
+(cl-defun lispm-ui-alert--layout (message detail buttons &optional (tty (lispm-ui-tty-p)))
+  "Lay out MESSAGE, DETAIL and BUTTONS in pixels, or in cells if TTY."
+  (if tty
       (lispm-ui-alert--text-layout message detail buttons)
     (lispm-ui-alert-layout message detail buttons)))
 
 (defun lispm-ui-alert--draw (frame icon message detail buttons pressed focused)
   "Show the alert of ICON, MESSAGE, DETAIL and BUTTONS in popup FRAME.
 PRESSED and FOCUSED are as `lispm-ui-draw-alert' takes them.
-The buttons' places are kept in FRAME's `lispm-ui-popup-buttons'.
-On a text terminal the alert is text, see `lispm-ui-alert--text'."
+Use the plan installed on FRAME for all states of the same alert."
   (when (frame-live-p frame)
-    (lispm-ui-popup-fill
-     frame (if (lispm-ui-tty-p frame)
-               (lispm-ui-alert--text icon message detail buttons pressed focused)
-             (propertize " " 'display
-                         (lispm-ui-svg-image
-                          (lispm-ui-draw-alert lispm-ui-current-palette icon message
-                                               detail buttons pressed focused)))))
-    ;; The icon as an image where the terminal shows it.
-    (when (and (lispm-ui-tty-p frame) lispm-ui-tty-image-show-function)
-      (funcall lispm-ui-tty-image-show-function (frame-root-window frame)))
+    (let* ((tty (lispm-ui-tty-p frame))
+           (inputs (lispm-ui-alert--inputs message detail buttons tty icon))
+           (old (frame-parameter frame 'lispm-ui-alert-plan))
+           (plan (if (and (lispm-ui-alert-plan-p old)
+                          (lispm-ui-alert--same-inputs-p
+                           (frame-parameter frame 'lispm-ui-alert-inputs) inputs))
+                     old
+                   (lispm-ui-alert--plan icon message detail buttons tty))))
+      (let ((result (lispm-ui-alert--paint plan lispm-ui-current-palette pressed focused)))
+        (lispm-ui-popup-fill frame
+                             (if tty result
+                               (propertize " " 'display (lispm-ui-svg-image result)))))
+      (when (and tty lispm-ui-tty-image-show-function)
+        (funcall lispm-ui-tty-image-show-function (frame-root-window frame)))
+      (unless (eq old plan)
+        (lispm-ui-alert--install frame plan inputs)))))
+
+(defun lispm-ui-alert--install (frame plan inputs)
+  "Set FRAME's size and hit targets from the checked PLAN for INPUTS."
+  (let ((layout (lispm-ui-alert-plan-layout plan)))
+    (lispm-ui-popup-set-size frame (plist-get layout :width)
+                             (plist-get layout :height))
+    (set-frame-parameter frame 'lispm-ui-alert-plan plan)
+    (set-frame-parameter frame 'lispm-ui-alert-inputs inputs)
     (set-frame-parameter frame 'lispm-ui-popup-buttons
-                         (plist-get (lispm-ui-alert--layout message detail buttons) :buttons))))
+                         (mapcar #'copy-sequence (plist-get layout :buttons)))))
 
 (defun lispm-ui-alert--button-at (event frame)
   "Return the value of the alert button under EVENT in FRAME, or nil."
   (when-let* ((position (lispm-ui-modal-over event frame))
               (xy (posn-x-y position)))
-    (lispm-ui-modal-hit (mapcar (pcase-lambda (`(,_ ,value ,_ ,left ,top ,width))
-                                  (list value left top width
-                                        (if (lispm-ui-tty-p frame) 1
-                                          lispm-ui-button-height)))
-                                (frame-parameter frame 'lispm-ui-popup-buttons))
-                        (car xy) (cdr xy))))
+    (let ((plan (frame-parameter frame 'lispm-ui-alert-plan)))
+      (if (lispm-ui-alert-plan-p plan)
+          (lispm-ui-alert-plan-hit plan (car xy) (cdr xy))
+        ;; Popups opened before a live upgrade only carry button positions.
+        (lispm-ui-modal-hit
+         (mapcar (pcase-lambda (`(,_ ,value ,_ ,left ,top ,width))
+                   (list value left top width (if (lispm-ui-tty-p frame) 1 lispm-ui-button-height)))
+                 (frame-parameter frame 'lispm-ui-popup-buttons))
+         (car xy) (cdr xy))))))
 
 (defun lispm-ui-alert-open (icon message buttons &optional detail)
   "Show an alert of ICON, MESSAGE, BUTTONS and DETAIL.
@@ -337,15 +315,21 @@ shadow.  Return its frame; nothing is read from the user."
                    (while (and (framep f) (frame-live-p f) (frame-parent f))
                      (setq f (frame-parent f)))
                    f))
-         (popup (lispm-ui-popup-make-frame parent))
-         (layout (lispm-ui-alert--layout message detail buttons))
-         (width (or (plist-get layout :width) lispm-ui-alert-width)))
-    (lispm-ui-alert--draw popup icon message detail buttons nil nil)
-    (lispm-ui-popup-set-size popup width (plist-get layout :height))
-    (lispm-ui-popup-show popup (/ (- (frame-pixel-width parent) width) 2)
-                         (/ (frame-pixel-height parent) 5)
-                         'alert)
-    popup))
+         (tty (lispm-ui-tty-p parent))
+         (inputs (lispm-ui-alert--inputs message detail buttons tty icon))
+         (plan (lispm-ui-alert--plan icon message detail buttons tty))
+         (layout (lispm-ui-alert-plan-layout plan))
+         (width (plist-get layout :width))
+         (popup (lispm-ui-popup-make-frame parent width (plist-get layout :height)))
+         (shown nil))
+    (unwind-protect
+        (progn
+          (lispm-ui-alert--install popup plan inputs)
+          (lispm-ui-alert--draw popup icon message detail buttons nil nil)
+          (lispm-ui-popup-show popup (/ (- (frame-pixel-width parent) width) 2)
+                               (/ (frame-pixel-height parent) 5) 'alert)
+          (setq shown popup))
+      (unless shown (lispm-ui-popup-dispose popup)))))
 
 (cl-defstruct (lispm-ui-alert--state
                (:constructor lispm-ui-alert--make-state)

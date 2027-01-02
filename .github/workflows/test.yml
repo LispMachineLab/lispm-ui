@@ -24,6 +24,25 @@ jobs:
       - name: Test
         run: make test compile
 
+  algebra-ui:
+    name: Algebraic UI Alert
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 10
+    env:
+      LANG: C.UTF-8
+    steps:
+      - name: Install graphical Emacs and CJK fonts
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git make emacs-gtk librsvg2-2 fonts-dejavu-core fonts-noto-cjk xvfb xauth
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Exercise Alert in Xvfb
+        run: xvfb-run -a -s '-screen 0 1280x900x24' make test-algebra-ui
+
   windows:
     name: Windows Emacs 30.1
     runs-on: windows-latest

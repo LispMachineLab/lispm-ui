@@ -259,42 +259,17 @@ framed in BEVEL (default `:raised')."
 
 ;;;; Message boxes
 
-(cl-defmethod lispm-ui-alert-layout (message detail buttons
-                                             &context (lispm-ui-look (lispm-ui-look-family pc)))
-  "Lay a PC message box of MESSAGE, DETAIL and BUTTONS out."
-  (let* ((w lispm-ui-look-alert-width)
-         (border lispm-ui-pc-alert-border)
-         (gap (lispm-ui-look-metric :alert-gap))
-         (caption lispm-ui-title-bar-height)
-         (text-width (- w lispm-ui-look-alert-text-x 20))
-         (lines (lispm-ui-alert--wrap message text-width 'lispm-ui-title))
-         (details (and detail (lispm-ui-alert--wrap detail text-width 'lispm-ui-list)))
-         (body (+ border caption 16))
-         (text-bottom (+ body (* 16 (length lines))
-                         (if details (+ 6 (* 16 (length details))) 0)))
-         (top (+ (max text-bottom (+ body 32)) 16))
-         (ordered (lispm-ui-look-button-order buttons))
-         (widths (mapcar (lambda (button) (lispm-ui-look-push-button-width (car button))) ordered))
-         (total (+ (apply #'+ widths) (* gap (max 0 (1- (length ordered))))))
-         (x (/ (- w total) 2))
-         (placed nil))
-    (cl-mapc (lambda (button width)
-               (pcase-let ((`(,label ,value ,role) button))
-                 (push (list label value role x top width) placed)
-                 (setq x (+ x width gap))))
-             ordered widths)
-    (list :width w
-          :height (+ top lispm-ui-button-height (lispm-ui-look-metric :alert-bottom) border)
-          :message lines :detail details
-          :buttons (seq-sort-by (lambda (button)
-                                  (seq-position buttons (nth 1 button)
-                                                (lambda (b value) (equal (nth 1 b) value))))
-                                #'< placed))))
+(cl-defmethod lispm-ui-alert-style (tty &context (lispm-ui-look (lispm-ui-look-family pc)))
+  "Declare the PC alert style, using common terminal constraints if TTY."
+  (if tty (cl-call-next-method)
+    (lispm-ui-alert-caption-style lispm-ui-pc-alert-border
+                                  (lispm-ui-look-metric :alert-gap)
+                                  (lispm-ui-look-metric :alert-bottom))))
 
-(cl-defmethod lispm-ui-draw-alert (palette icon message detail buttons pressed focused
+(cl-defmethod lispm-ui-alert-render-svg (plan palette pressed focused
                                            &context (lispm-ui-look (lispm-ui-look-family pc)))
-  "Return a PC message box of ICON, MESSAGE, DETAIL and BUTTONS."
-  (let* ((layout (lispm-ui-alert-layout message detail buttons))
+  "Render the checked PLAN with PALETTE, PRESSED and FOCUSED."
+  (let* ((layout (lispm-ui-alert-plan-layout plan))
          (w (plist-get layout :width))
          (h (plist-get layout :height))
          (b lispm-ui-pc-alert-border)
@@ -302,7 +277,6 @@ framed in BEVEL (default `:raised')."
          (inset (lispm-ui-look-metric :dialog-inset))
          (caption lispm-ui-title-bar-height)
          (svg (svg-create w h))
-         (y (+ b caption 16))
          (title lispm-ui-look-alert-title))
     (lispm-ui-svg-paint svg 0 0 w h (plist-get palette (lispm-ui-look-metric :dialog-ground)))
     (lispm-ui-pc-svg-bevel svg inset inset (- w inset inset) (- h inset inset) palette :dialog)
@@ -318,9 +292,9 @@ framed in BEVEL (default `:raised')."
       (dom-set-attribute (cdr part) 'x (car part))
       (dom-set-attribute (cdr part) 'y b)
       (dom-append-child svg (cdr part)))
-    (lispm-ui-pc-svg-alert-icon svg icon (+ b 16) y)
-    (lispm-ui-svg-alert-contents svg layout lispm-ui-look-alert-text-x y palette
-                                 pressed focused)
+    (lispm-ui-pc-svg-alert-icon svg (plist-get layout :icon) (plist-get layout :icon-x) (plist-get layout :icon-y))
+    (lispm-ui-svg-alert-contents svg layout (plist-get layout :text-x)
+                                 (plist-get layout :text-y) palette pressed focused)
     svg))
 
 ;;;; PC family controls
